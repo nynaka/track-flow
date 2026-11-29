@@ -500,7 +500,7 @@ flowchart TD
 | `src/frontend/src/App.tsx` | 修正 | `<Route path="/other-tasks" element={<OtherTaskListPage />} />` を追加（`/tasks/:taskId` とのパス競合を回避）。 |
 | `src/frontend/src/pages/TaskListPage.tsx` | 修正 | ・`api.listTasks({ q, date_from, date_to, status: ["in_progress"] })` で進行中タスクのみ取得。<br>・既存の `buildTaskTree` は一覧に存在しない `parent_id` を自動でルート扱いするため、`node.depth === 0 && node.item.parent_id !== null` の行に `親: {parent_title} [{parent_status}]` リンクバッジを表示。<br>・各行に `TaskStatusSelect` を配置し、`in_progress` 以外へ変更時に一覧から除去＋「カンバンボード」へのリンク付き案内通知を表示。<br>・新規作成モーダルにステータス選択欄（初期値 `in_progress`）を追加し、親タスク候補は全ステータスから取得して `[ステータス] #id タイトル` 形式で表示。 |
 | `src/frontend/src/pages/OtherTaskListPage.tsx` | 新規 | ・`api.listTasks({ q })` で進行中を含む全ステータスのタスクを取得し、`groupTasksByStatus` で 5 カラム（`新規` → `進行中` → `中断` → `先送り` → `完了`）のカンバンボードとして表示。<br>・カード間のドラッグ＆ドロップ（楽観的更新＋エラー時ロールバック）およびカード内 `TaskStatusSelect` によるステータス変更に対応（`in_progress` カードには WBS 画面へのリンクを表示）。<br>・各カラムヘッダーに件数バッジと `+` ボタン（当該ステータス初期選択の作成モーダル）を配置。 |
-| `src/frontend/src/pages/TaskDetailPage.tsx` | 修正 | ・ヘッダーに `TaskStatusSelect` を配置し、`PATCH /api/v1/tasks/{task_id}` で即時更新。<br>・パンくず（`ancestors`）に `TaskStatusBadge` を併記。<br>・親タスク変更プルダウンの各候補にステータスラベルを併記。 |
+| `src/frontend/src/pages/TaskDetailPage.tsx` | 修正 | ・ヘッダーに `TaskStatusSelect` を配置し、`PATCH /api/v1/tasks/{task_id}` で即時更新。<br>・パンくず（`ancestors`）に `TaskStatusBadge` を併記。<br>・親タスク変更プルダウンの各候補にステータスラベルを併記。<br>・WBS セクションに「子タスクを追加」ボタンと作成モーダル（`parent_id` に当該タスク ID を自動指定）および直下の子タスク一覧セクションを配置。 |
 
 #### 4. テストファイル
 
