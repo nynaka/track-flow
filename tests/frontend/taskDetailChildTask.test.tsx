@@ -126,12 +126,16 @@ describe("TaskDetailPage child task creation", () => {
       await Promise.resolve();
     });
 
-    // Existing child task is listed with link
-    const existingLink = Array.from(container.querySelectorAll("a")).find(
-      (a) => a.textContent?.trim() === "既存の子タスク",
+    // Existing child task is shown inside WBS (with status badge), and no separate child task list section exists
+    expect(container.textContent).not.toContain("子タスク (");
+    const existingChildRow = Array.from(container.querySelectorAll("div")).find(
+      (el) =>
+        el.className.includes("h-14") &&
+        el.textContent?.includes("既存の子タスク") &&
+        el.textContent?.includes("子タスク"),
     );
-    expect(existingLink).toBeDefined();
-    expect(existingLink?.getAttribute("href")).toBe("/tasks/101");
+    expect(existingChildRow).toBeDefined();
+    expect(existingChildRow?.textContent).toContain("進行中");
 
     // Both "子タスクを追加" and "作業項目を追加" buttons exist
     const addChildBtn = Array.from(container.querySelectorAll("button")).find(
@@ -190,14 +194,17 @@ describe("TaskDetailPage child task creation", () => {
       priority: "highest",
     });
 
-    // Modal closes, new child appears in list, and status notice with link is shown
+    // Modal closes, new child appears in WBS, and status notice with link is shown
     expect(container.querySelector('[role="dialog"][aria-label="子タスクを追加"]')).toBeNull();
 
-    const createdLink = Array.from(container.querySelectorAll("a")).find(
-      (a) => a.textContent?.trim() === "新しい子タスク",
+    const createdChildRow = Array.from(container.querySelectorAll("div")).find(
+      (el) =>
+        el.className.includes("h-14") &&
+        el.textContent?.includes("新しい子タスク") &&
+        el.textContent?.includes("子タスク"),
     );
-    expect(createdLink).toBeDefined();
-    expect(createdLink?.getAttribute("href")).toBe("/tasks/102");
+    expect(createdChildRow).toBeDefined();
+    expect(createdChildRow?.textContent).toContain("進行中");
 
     const notice = container.querySelector('[role="status"]');
     expect(notice?.textContent).toContain("新しい子タスク");
@@ -249,5 +256,86 @@ describe("TaskDetailPage child task creation", () => {
     });
 
     expect(container.textContent).toContain("子タスクの作成に失敗しました。");
+  });
+
+  it("displays child tasks with their aggregated start-to-end bars in the parent WBS and navigates on click", async () => {
+    const taskWithWorkItem: TaskDetail = {
+      ...PARENT_TASK,
+      work_items: [
+        {
+          id: 101, // Intentionally same numeric ID as EXISTING_CHILD to verify key isolation
+          task_id: 42,
+          title: "親直下の作業項目",
+          description: "",
+          priority: "normal",
+          planned_start_date: "2026-04-01",
+          planned_end_date: "2026-04-03",
+          actual_start_date: null,
+          actual_end_date: null,
+          sort_order: 0,
+          attachment_count: 0,
+          comment_count: 0,
+          created_at: "2026-04-01T00:00:00Z",
+          updated_at: "2026-04-01T00:00:00Z",
+          attachments: [],
+          comments: [],
+        },
+      ],
+    };
+
+    const childWithActual: TaskSummary = {
+      ...EXISTING_CHILD,
+      planned_start_date: "2026-04-02",
+      planned_end_date: "2026-04-08",
+      actual_start_date: "2026-04-03",
+      actual_end_date: "2026-04-06",
+    };
+
+    vi.spyOn(api, "getTask").mockResolvedValue(taskWithWorkItem);
+    vi.spyOn(api, "listTasks").mockResolvedValue([childWithActual]);
+    vi.spyOn(api, "listFiles").mockResolvedValue([]);
+
+    await act(async () => {
+      root.render(
+        <MemoryRouter initialEntries={["/tasks/42"]}>
+          <Routes>
+            <Route path="/tasks/:taskId" element={<TaskDetailPage />} />
+          </Routes>
+        </MemoryRouter>,
+      );
+      await Promise.resolve();
+    });
+
+    // WBS contains both the work item bar and the child task's planned/actual bars
+    const childPlannedBar = container.querySelector('[title="2026-04-02 〜 2026-04-08"]');
+    const childActualBar = container.querySelector('[title="2026-04-03 〜 2026-04-06"]');
+    expect(childPlannedBar).not.toBeNull();
+    expect(childActualBar).not.toBeNull();
+
+    // Child task bar is read-only (no resize handles), while work item bar is interactive
+    expect(childPlannedBar?.querySelector('[aria-label="予定開始日をリサイズ"]')).toBeNull();
+    const workItemPlannedBar = container.querySelector('[title="2026-04-01 〜 2026-04-03"]');
+    expect(workItemPlannedBar?.querySelector('[aria-label="予定開始日をリサイズ"]')).not.toBeNull();
+
+    // Child task row in WBS does not have a delete button, while work item row does
+    expect(container.querySelector('button[aria-label="既存の子タスク を削除"]')).toBeNull();
+    expect(container.querySelector('button[aria-label="親直下の作業項目 を削除"]')).not.toBeNull();
+
+    // Clicking the child task row in WBS navigates to /tasks/101
+    const getTaskSpy = vi.spyOn(api, "getTask");
+    const childWbsRow = Array.from(container.querySelectorAll("div")).find(
+      (el) =>
+        el.className.includes("h-14") &&
+        el.textContent?.includes("既存の子タスク") &&
+        el.textContent?.includes("子タスク"),
+    );
+    expect(childWbsRow).toBeDefined();
+
+    await act(async () => {
+      childWbsRow?.click();
+      await Promise.resolve();
+    });
+
+    expect(getTaskSpy).toHaveBeenCalledWith(101);
   });
 });

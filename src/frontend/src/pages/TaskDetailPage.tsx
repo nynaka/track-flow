@@ -13,7 +13,7 @@ import { api, ApiError } from "../api/client";
 import { ArchiveStateSelect } from "../components/ArchiveStateBadge";
 import { MarkdownEditor } from "../components/MarkdownEditor";
 import { MarkdownView } from "../components/MarkdownView";
-import { PriorityBadge, PrioritySelect } from "../components/PriorityBadge";
+import { PrioritySelect } from "../components/PriorityBadge";
 import { TaskStatusBadge, TaskStatusSelect } from "../components/TaskStatusBadge";
 import { WbsGantt, type WbsRowItem } from "../components/WbsGantt";
 import { WorkItemModal } from "../components/WorkItemModal";
@@ -158,8 +158,9 @@ export function TaskDetailPage() {
 
   const wbsRows: WbsRowItem[] = useMemo(() => {
     if (!task) return [];
-    return task.work_items.map((wi) => ({
+    const workItemRows: WbsRowItem[] = task.work_items.map((wi) => ({
       id: wi.id,
+      rowKey: `work-item:${wi.id}`,
       label: wi.title,
       sublabel:
         wi.planned_start_date && wi.planned_end_date
@@ -172,8 +173,33 @@ export function TaskDetailPage() {
       plannedEnd: wi.planned_end_date,
       actualStart: wi.actual_start_date,
       actualEnd: wi.actual_end_date,
+      interactive: true,
+      reorderable: true,
+      deletable: true,
     }));
-  }, [task]);
+
+    const childTaskRows: WbsRowItem[] = childTasks.map((child) => ({
+      id: child.id,
+      rowKey: `child-task:${child.id}`,
+      label: child.title,
+      badgeLabel: "子タスク",
+      status: child.status,
+      sublabel:
+        child.planned_start_date && child.planned_end_date
+          ? `${child.planned_start_date} 〜 ${child.planned_end_date} · 作業項目 ${child.work_item_count} 件`
+          : `予定未設定 · 作業項目 ${child.work_item_count} 件`,
+      priority: child.priority,
+      plannedStart: child.planned_start_date,
+      plannedEnd: child.planned_end_date,
+      actualStart: child.actual_start_date,
+      actualEnd: child.actual_end_date,
+      interactive: false,
+      reorderable: false,
+      deletable: false,
+    }));
+
+    return [...workItemRows, ...childTaskRows];
+  }, [task, childTasks]);
 
   const handleScheduleCommit = async (itemId: number, plannedStart: string, plannedEnd: string) => {
     if (!task) return;
@@ -316,7 +342,16 @@ export function TaskDetailPage() {
   };
 
   const handleWorkItemReorder = async (fromIndex: number, toIndex: number) => {
-    if (!task || fromIndex === toIndex) return;
+    if (
+      !task ||
+      fromIndex === toIndex ||
+      fromIndex < 0 ||
+      toIndex < 0 ||
+      fromIndex >= task.work_items.length ||
+      toIndex >= task.work_items.length
+    ) {
+      return;
+    }
     const prev = task;
     const nextItems = reorderList(task.work_items, fromIndex, toIndex).map((item, idx) => ({
       ...item,
@@ -687,54 +722,16 @@ export function TaskDetailPage() {
           onScaleChange={setScale}
           interactive
           onScheduleCommit={handleScheduleCommit}
-          onRowClick={(id) => setSelectedItemId(id)}
+          onRowClick={(id, row) => {
+            if (row.rowKey?.startsWith("child-task:")) {
+              navigate(`/tasks/${id}`);
+            } else {
+              setSelectedItemId(id);
+            }
+          }}
           onRowReorder={handleWorkItemReorder}
           onRowDelete={handleDeleteWorkItem}
         />
-      </section>
-
-      {/* Child Tasks Section */}
-      <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <h2 className="text-base font-bold text-slate-900">
-            子タスク ({childTasks.length})
-          </h2>
-        </div>
-
-        {childTasks.length === 0 ? (
-          <p className="text-xs text-slate-400">
-            子タスクはありません。上の「子タスクを追加」ボタンからこのタスク配下に子タスクを作成できます。
-          </p>
-        ) : (
-          <ul className="divide-y divide-slate-100 rounded-xl border border-slate-200">
-            {childTasks.map((child) => (
-              <li
-                key={child.id}
-                className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 hover:bg-slate-50"
-              >
-                <div className="min-w-0 flex-1 flex flex-wrap items-center gap-2">
-                  <Link
-                    to={`/tasks/${child.id}`}
-                    className="text-sm font-medium text-slate-900 hover:text-blue-600 truncate"
-                  >
-                    {child.title}
-                  </Link>
-                  <TaskStatusBadge status={child.status} />
-                  <PriorityBadge priority={child.priority} />
-                </div>
-                <div className="flex flex-wrap items-center gap-3 text-xs text-slate-500">
-                  <span>作業項目 {child.work_item_count} 件</span>
-                  <span>
-                    予定:{" "}
-                    {child.planned_start_date && child.planned_end_date
-                      ? `${child.planned_start_date} 〜 ${child.planned_end_date}`
-                      : "未設定"}
-                  </span>
-                </div>
-              </li>
-            ))}
-          </ul>
-        )}
       </section>
 
       {/* Task Attachments Section */}
