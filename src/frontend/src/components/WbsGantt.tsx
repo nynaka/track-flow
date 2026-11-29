@@ -1,6 +1,6 @@
 import { GripVertical, MessageSquare, Paperclip, Trash2 } from "lucide-react";
 import { useMemo, useRef, useState } from "react";
-import type { Priority } from "../types/api";
+import type { Priority, TaskStatus } from "../types/api";
 import { getPrioritySurfaceClass } from "../utils/priority";
 import {
   addDays,
@@ -12,10 +12,14 @@ import {
   type WbsScale,
 } from "../utils/wbs";
 import { PriorityBadge } from "./PriorityBadge";
+import { TaskStatusBadge } from "./TaskStatusBadge";
 
 export interface WbsRowItem {
   id: number;
+  rowKey?: string;
   label: string;
+  badgeLabel?: string;
+  status?: TaskStatus;
   sublabel?: string;
   priority?: Priority;
   attachmentCount?: number;
@@ -24,6 +28,9 @@ export interface WbsRowItem {
   plannedEnd: string | null;
   actualStart: string | null;
   actualEnd: string | null;
+  interactive?: boolean;
+  reorderable?: boolean;
+  deletable?: boolean;
 }
 
 interface WbsGanttProps {
@@ -32,19 +39,24 @@ interface WbsGanttProps {
   onScaleChange: (scale: WbsScale) => void;
   interactive?: boolean;
   onScheduleCommit?: (id: number, plannedStart: string, plannedEnd: string) => Promise<void>;
-  onRowClick?: (id: number) => void;
+  onRowClick?: (id: number, row: WbsRowItem) => void;
   onRowReorder?: (fromIndex: number, toIndex: number) => Promise<void>;
   onRowDelete?: (id: number, label: string) => void | Promise<void>;
 }
 
 interface DragState {
   id: number;
+  rowKey: string;
   mode: BarDragMode;
   originX: number;
   origStart: string;
   origEnd: string;
   previewStart: string;
   previewEnd: string;
+}
+
+function getRowKey(row: WbsRowItem): string {
+  return row.rowKey ?? String(row.id);
 }
 
 export function WbsGantt({
@@ -62,6 +74,8 @@ export function WbsGantt({
   const [draggingRowIdx, setDraggingRowIdx] = useState<number | null>(null);
   const [dragOverRowIdx, setDragOverRowIdx] = useState<number | null>(null);
   const reorderable = Boolean(onRowReorder);
+  const hasInteractiveRows = interactive && rows.some((r) => r.interactive !== false);
+  const hasReorderableRows = reorderable && rows.some((r) => r.reorderable !== false);
 
   const timeline = useMemo(() => {
     const ranges: Array<{ start: string | null; end: string | null }> = [];
@@ -96,12 +110,13 @@ export function WbsGantt({
     row: WbsRowItem,
     mode: BarDragMode,
   ) => {
-    if (!interactive || !row.plannedStart || !row.plannedEnd) return;
+    if (!interactive || row.interactive === false || !row.plannedStart || !row.plannedEnd) return;
     e.stopPropagation();
     e.preventDefault();
 
     const initial: DragState = {
       id: row.id,
+      rowKey: getRowKey(row),
       mode,
       originX: e.clientX,
       origStart: row.plannedStart,
@@ -191,13 +206,13 @@ export function WbsGantt({
         <div className="flex items-center gap-4 text-xs text-slate-600">
           <span className="inline-flex items-center gap-1.5">
             <span className="h-3 w-3 rounded-xs bg-blue-500" />
-            予算（予定）{interactive ? " ※ドラッグ/端リサイズ可" : ""}
+            予算（予定）{hasInteractiveRows ? " ※ドラッグ/端リサイズ可" : ""}
           </span>
           <span className="inline-flex items-center gap-1.5">
             <span className="h-3 w-3 rounded-xs bg-emerald-500" />
             実績
           </span>
-          {reorderable && (
+          {hasReorderableRows && (
             <span className="text-slate-500">※項目行ドラッグ（または Alt+↑/↓）で並替可</span>
           )}
         </div>
@@ -226,10 +241,16 @@ export function WbsGantt({
               項目名
             </div>
             {rows.map((row, idx) => {
+              const rowKey = getRowKey(row);
+              const rowReorderable = reorderable && row.reorderable !== false;
+              const rowDeletable = Boolean(onRowDelete) && row.deletable !== false;
               const priorityBg = row.priority ? getPrioritySurfaceClass(row.priority) : "bg-white";
               const isDraggingRow = draggingRowIdx === idx;
               const isDropTarget =
-                dragOverRowIdx === idx && draggingRowIdx !== null && draggingRowIdx !== idx;
+                rowReorderable &&
+                dragOverRowIdx === idx &&
+                draggingRowIdx !== null &&
+                draggingRowIdx !== idx;
               const dropIndicatorClass = isDropTarget
                 ? draggingRowIdx < idx
                   ? "border-b-2 border-b-blue-500"
@@ -237,16 +258,21 @@ export function WbsGantt({
                 : "";
               return (
                 <div
-                  key={row.id}
-                  draggable={reorderable}
-                  tabIndex={reorderable ? 0 : undefined}
+                  key={rowKey}
+                  draggable={rowReorderable}
+                  tabIndex={rowReorderable ? 0 : undefined}
                   onKeyDown={
-                    reorderable && onRowReorder
+                    rowReorderable && onRowReorder
                       ? (e) => {
-                          if (e.altKey && e.key === "ArrowUp" && idx > 0) {
+                          if (e.altKey && e.key === "ArrowUp" && idx > 0 && rows[idx - 1].reorderable !== false) {
                             e.preventDefault();
                             void onRowReorder(idx, idx - 1);
-                          } else if (e.altKey && e.key === "ArrowDown" && idx < rows.length - 1) {
+                          } else if (
+                            e.altKey &&
+                            e.key === "ArrowDown" &&
+                            idx < rows.length - 1 &&
+                            rows[idx + 1].reorderable !== false
+                          ) {
                             e.preventDefault();
                             void onRowReorder(idx, idx + 1);
                           }
@@ -254,7 +280,7 @@ export function WbsGantt({
                       : undefined
                   }
                   onDragStart={
-                    reorderable
+                    rowReorderable
                       ? (e) => {
                           setDraggingRowIdx(idx);
                           e.dataTransfer.setData("text/plain", String(idx));
@@ -263,7 +289,7 @@ export function WbsGantt({
                       : undefined
                   }
                   onDragOver={
-                    reorderable
+                    rowReorderable
                       ? (e) => {
                           e.preventDefault();
                           e.dataTransfer.dropEffect = "move";
@@ -272,41 +298,48 @@ export function WbsGantt({
                       : undefined
                   }
                   onDragLeave={
-                    reorderable
+                    rowReorderable
                       ? () => {
                           if (dragOverRowIdx === idx) setDragOverRowIdx(null);
                         }
                       : undefined
                   }
                   onDrop={
-                    reorderable && onRowReorder
+                    rowReorderable && onRowReorder
                       ? (e) => {
                           e.preventDefault();
                           const raw = e.dataTransfer.getData("text/plain");
                           const fromIdx = draggingRowIdx ?? (raw ? Number(raw) : null);
                           setDraggingRowIdx(null);
                           setDragOverRowIdx(null);
-                          if (fromIdx === null || Number.isNaN(fromIdx) || fromIdx === idx) return;
+                          if (
+                            fromIdx === null ||
+                            Number.isNaN(fromIdx) ||
+                            fromIdx === idx ||
+                            rows[fromIdx]?.reorderable === false
+                          ) {
+                            return;
+                          }
                           void onRowReorder(fromIdx, idx);
                         }
                       : undefined
                   }
                   onDragEnd={
-                    reorderable
+                    rowReorderable
                       ? () => {
                           setDraggingRowIdx(null);
                           setDragOverRowIdx(null);
                         }
                       : undefined
                   }
-                  onClick={() => onRowClick?.(row.id)}
+                  onClick={() => onRowClick?.(row.id, row)}
                   className={`h-14 border-b border-slate-100 px-2.5 flex items-center gap-1.5 transition-colors ${priorityBg} ${dropIndicatorClass} ${
                     isDraggingRow ? "opacity-50" : ""
-                  } ${reorderable ? "cursor-grab active:cursor-grabbing select-none" : ""} ${
-                    onRowClick && !reorderable ? "cursor-pointer hover:brightness-95" : "hover:brightness-95"
+                  } ${rowReorderable ? "cursor-grab active:cursor-grabbing select-none" : ""} ${
+                    onRowClick && !rowReorderable ? "cursor-pointer hover:brightness-95" : "hover:brightness-95"
                   }`}
                 >
-                  {reorderable && (
+                  {rowReorderable && (
                     <GripVertical
                       className="h-4 w-4 shrink-0 text-slate-400"
                       aria-hidden="true"
@@ -315,6 +348,14 @@ export function WbsGantt({
                   <div className="min-w-0 flex-1 flex flex-col justify-center">
                     <div className="flex items-center gap-1.5 min-w-0">
                       <span className="truncate text-sm font-medium text-slate-800">{row.label}</span>
+                      {row.badgeLabel && (
+                        <span className="shrink-0 rounded-full border border-indigo-200 bg-indigo-50 px-1.5 py-0 text-[10px] font-medium text-indigo-700">
+                          {row.badgeLabel}
+                        </span>
+                      )}
+                      {row.status && (
+                        <TaskStatusBadge status={row.status} className="shrink-0 text-[10px] px-1.5 py-0" />
+                      )}
                       {row.priority && (
                         <PriorityBadge priority={row.priority} className="shrink-0 text-[10px] px-1.5 py-0" />
                       )}
@@ -339,7 +380,7 @@ export function WbsGantt({
                       </div>
                     )}
                   </div>
-                  {onRowDelete && (
+                  {rowDeletable && onRowDelete && (
                     <button
                       type="button"
                       draggable={false}
@@ -374,12 +415,18 @@ export function WbsGantt({
               </div>
 
               {rows.map((row, idx) => {
-                const isDraggingThis = drag?.id === row.id;
+                const rowKey = getRowKey(row);
+                const rowInteractive = interactive && row.interactive !== false;
+                const rowReorderable = reorderable && row.reorderable !== false;
+                const isDraggingThis = drag?.rowKey === rowKey;
                 const pStart = isDraggingThis ? drag.previewStart : row.plannedStart;
                 const pEnd = isDraggingThis ? drag.previewEnd : row.plannedEnd;
                 const priorityBg = row.priority ? getPrioritySurfaceClass(row.priority) : "bg-white";
                 const isDropTarget =
-                  dragOverRowIdx === idx && draggingRowIdx !== null && draggingRowIdx !== idx;
+                  rowReorderable &&
+                  dragOverRowIdx === idx &&
+                  draggingRowIdx !== null &&
+                  draggingRowIdx !== idx;
                 const dropIndicatorClass = isDropTarget
                   ? draggingRowIdx < idx
                     ? "border-b-2 border-b-blue-500"
@@ -387,7 +434,7 @@ export function WbsGantt({
                   : "";
                 return (
                   <div
-                    key={row.id}
+                    key={rowKey}
                     className={`relative h-14 border-b border-slate-100 ${priorityBg} ${dropIndicatorClass} ${
                       draggingRowIdx === idx ? "opacity-50" : ""
                     }`}
@@ -399,7 +446,7 @@ export function WbsGantt({
                         className="pointer-events-none absolute inset-y-0 border-l border-slate-100"
                       />
                     ))}
-                    {renderBar(pStart, pEnd, "bg-blue-500/90 shadow-xs", "top-2", row, interactive)}
+                    {renderBar(pStart, pEnd, "bg-blue-500/90 shadow-xs", "top-2", row, rowInteractive)}
                     {renderBar(row.actualStart, row.actualEnd, "bg-emerald-500/90", "top-7")}
                     {!pStart && !row.actualStart && (
                       <span className="absolute left-3 top-4 text-xs text-slate-300">期間未設定</span>

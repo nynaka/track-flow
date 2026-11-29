@@ -60,6 +60,15 @@ export function TaskDetailPage() {
   const [itemPStart, setItemPStart] = useState("");
   const [itemPEnd, setItemPEnd] = useState("");
 
+  // Add child task modal
+  const [showAddChildTask, setShowAddChildTask] = useState(false);
+  const [childTitle, setChildTitle] = useState("");
+  const [childDesc, setChildDesc] = useState("");
+  const [childStatus, setChildStatus] = useState<TaskStatus>("new");
+  const [childPriority, setChildPriority] = useState<Priority>("normal");
+  const [creatingChildTask, setCreatingChildTask] = useState(false);
+  const [childTaskError, setChildTaskError] = useState<string | null>(null);
+
   // Selected work item modal
   const [selectedItemId, setSelectedItemId] = useState<number | null>(null);
 
@@ -70,6 +79,7 @@ export function TaskDetailPage() {
 
   // Task attachments
   const [notice, setNotice] = useState<string | null>(null);
+  const [noticeLink, setNoticeLink] = useState<{ to: string; label: string } | null>(null);
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [fileInputKey, setFileInputKey] = useState(0);
   const [uploadDesc, setUploadDesc] = useState("");
@@ -104,6 +114,10 @@ export function TaskDetailPage() {
   }, [numericId]);
 
   useEffect(() => {
+    setShowAddChildTask(false);
+    setShowAddItem(false);
+    setNotice(null);
+    setNoticeLink(null);
     void loadData();
   }, [loadData]);
 
@@ -132,6 +146,11 @@ export function TaskDetailPage() {
     return blocked;
   }, [allTasks, numericId]);
 
+  const childTasks = useMemo(
+    () => allTasks.filter((t) => t.parent_id === numericId),
+    [allTasks, numericId],
+  );
+
   const selectedWorkItem: WorkItemDetail | null = useMemo(() => {
     if (!task || selectedItemId === null) return null;
     return task.work_items.find((w) => w.id === selectedItemId) ?? null;
@@ -139,8 +158,9 @@ export function TaskDetailPage() {
 
   const wbsRows: WbsRowItem[] = useMemo(() => {
     if (!task) return [];
-    return task.work_items.map((wi) => ({
+    const workItemRows: WbsRowItem[] = task.work_items.map((wi) => ({
       id: wi.id,
+      rowKey: `work-item:${wi.id}`,
       label: wi.title,
       sublabel:
         wi.planned_start_date && wi.planned_end_date
@@ -153,8 +173,33 @@ export function TaskDetailPage() {
       plannedEnd: wi.planned_end_date,
       actualStart: wi.actual_start_date,
       actualEnd: wi.actual_end_date,
+      interactive: true,
+      reorderable: true,
+      deletable: true,
     }));
-  }, [task]);
+
+    const childTaskRows: WbsRowItem[] = childTasks.map((child) => ({
+      id: child.id,
+      rowKey: `child-task:${child.id}`,
+      label: child.title,
+      badgeLabel: "子タスク",
+      status: child.status,
+      sublabel:
+        child.planned_start_date && child.planned_end_date
+          ? `${child.planned_start_date} 〜 ${child.planned_end_date} · 作業項目 ${child.work_item_count} 件`
+          : `予定未設定 · 作業項目 ${child.work_item_count} 件`,
+      priority: child.priority,
+      plannedStart: child.planned_start_date,
+      plannedEnd: child.planned_end_date,
+      actualStart: child.actual_start_date,
+      actualEnd: child.actual_end_date,
+      interactive: false,
+      reorderable: false,
+      deletable: false,
+    }));
+
+    return [...workItemRows, ...childTaskRows];
+  }, [task, childTasks]);
 
   const handleScheduleCommit = async (itemId: number, plannedStart: string, plannedEnd: string) => {
     if (!task) return;
@@ -234,6 +279,46 @@ export function TaskDetailPage() {
     navigate("/");
   };
 
+  const openAddChildTaskModal = () => {
+    setChildTitle("");
+    setChildDesc("");
+    setChildStatus("new");
+    setChildPriority("normal");
+    setChildTaskError(null);
+    setShowAddChildTask(true);
+  };
+
+  const handleCreateChildTask = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!childTitle.trim() || creatingChildTask) return;
+    setError(null);
+    setChildTaskError(null);
+    setNotice(null);
+    setNoticeLink(null);
+    setCreatingChildTask(true);
+    try {
+      const created = await api.createTask({
+        title: childTitle.trim(),
+        description: childDesc,
+        parent_id: numericId,
+        status: childStatus,
+        priority: childPriority,
+      });
+      setShowAddChildTask(false);
+      setChildTitle("");
+      setChildDesc("");
+      setChildStatus("new");
+      setChildPriority("normal");
+      setNotice(`子タスク「${created.title}」を作成しました。`);
+      setNoticeLink({ to: `/tasks/${created.id}`, label: "作成した子タスクを開く" });
+      await loadData();
+    } catch (err) {
+      setChildTaskError(err instanceof ApiError ? err.message : "子タスクの追加に失敗しました。");
+    } finally {
+      setCreatingChildTask(false);
+    }
+  };
+
   const handleAddWorkItem = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!itemTitle.trim()) return;
@@ -257,7 +342,16 @@ export function TaskDetailPage() {
   };
 
   const handleWorkItemReorder = async (fromIndex: number, toIndex: number) => {
-    if (!task || fromIndex === toIndex) return;
+    if (
+      !task ||
+      fromIndex === toIndex ||
+      fromIndex < 0 ||
+      toIndex < 0 ||
+      fromIndex >= task.work_items.length ||
+      toIndex >= task.work_items.length
+    ) {
+      return;
+    }
     const prev = task;
     const nextItems = reorderList(task.work_items, fromIndex, toIndex).map((item, idx) => ({
       ...item,
@@ -293,6 +387,7 @@ export function TaskDetailPage() {
     if (!selectedFile) return;
     setError(null);
     setNotice(null);
+    setNoticeLink(null);
     setUploading(true);
     try {
       const att = await api.uploadTaskAttachment(numericId, selectedFile, uploadDesc);
@@ -316,6 +411,7 @@ export function TaskDetailPage() {
     if (!linkFileId) return;
     setError(null);
     setNotice(null);
+    setNoticeLink(null);
     try {
       await api.linkExistingFileToTask(numericId, {
         file_id: Number(linkFileId),
@@ -438,9 +534,17 @@ export function TaskDetailPage() {
       {notice && (
         <div
           role="status"
-          className="rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-700"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-700"
         >
-          {notice}
+          <span>{notice}</span>
+          {noticeLink && (
+            <Link
+              to={noticeLink.to}
+              className="font-semibold text-emerald-800 underline hover:text-emerald-950"
+            >
+              {noticeLink.label}
+            </Link>
+          )}
         </div>
       )}
 
@@ -532,16 +636,26 @@ export function TaskDetailPage() {
 
       {/* WBS Section */}
       <section className="space-y-3">
-        <div className="flex items-center justify-between">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <h2 className="text-lg font-bold text-slate-900">WBS（予算・実績管理）</h2>
-          <button
-            type="button"
-            onClick={() => setShowAddItem((v) => !v)}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-blue-700"
-          >
-            <Plus className="h-4 w-4" />
-            作業項目を追加
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={openAddChildTaskModal}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-blue-200 bg-white px-3 py-1.5 text-xs font-medium text-blue-700 hover:bg-blue-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600"
+            >
+              <Plus className="h-4 w-4" aria-hidden="true" />
+              子タスクを追加
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowAddItem((v) => !v)}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-blue-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600"
+            >
+              <Plus className="h-4 w-4" aria-hidden="true" />
+              作業項目を追加
+            </button>
+          </div>
         </div>
 
         {showAddItem && (
@@ -608,7 +722,13 @@ export function TaskDetailPage() {
           onScaleChange={setScale}
           interactive
           onScheduleCommit={handleScheduleCommit}
-          onRowClick={(id) => setSelectedItemId(id)}
+          onRowClick={(id, row) => {
+            if (row.rowKey?.startsWith("child-task:")) {
+              navigate(`/tasks/${id}`);
+            } else {
+              setSelectedItemId(id);
+            }
+          }}
           onRowReorder={handleWorkItemReorder}
           onRowDelete={handleDeleteWorkItem}
         />
@@ -723,6 +843,7 @@ export function TaskDetailPage() {
                         setError(null);
                         try {
                           await api.unlinkTaskAttachment(att.id);
+                          setNoticeLink(null);
                           setNotice("タスクからの添付リンクを解除しました。");
                           await loadData();
                         } catch (err) {
@@ -880,6 +1001,100 @@ export function TaskDetailPage() {
           </div>
         </div>
       </section>
+
+      {showAddChildTask && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="子タスクを追加"
+        >
+          <form
+            onSubmit={handleCreateChildTask}
+            className="w-full max-w-2xl max-h-[90vh] overflow-y-auto rounded-2xl bg-white p-6 shadow-xl space-y-4"
+          >
+            <div className="space-y-1">
+              <h2 className="text-lg font-bold text-slate-900">子タスクを追加</h2>
+              <p className="text-xs text-slate-500">
+                親タスク: #{task.id} {task.title}
+              </p>
+            </div>
+            {childTaskError && (
+              <div
+                role="alert"
+                className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700"
+              >
+                {childTaskError}
+              </div>
+            )}
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">タスク名 *</label>
+              <input
+                type="text"
+                required
+                value={childTitle}
+                onChange={(e) => setChildTitle(e.target.value)}
+                placeholder="例: サブ機能の設計・実装"
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-blue-500 focus:outline-none"
+              />
+            </div>
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">ステータス</label>
+                <select
+                  aria-label="子タスクのステータス"
+                  value={childStatus}
+                  onChange={(e) => setChildStatus(e.target.value as TaskStatus)}
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                >
+                  {TASK_STATUSES.map((s) => (
+                    <option key={s} value={s}>
+                      {getTaskStatusLabel(s)}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">優先度</label>
+                <select
+                  aria-label="子タスクの優先度"
+                  value={childPriority}
+                  onChange={(e) => setChildPriority(e.target.value as Priority)}
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                >
+                  {PRIORITIES.map((p) => (
+                    <option key={p} value={p}>
+                      {getPriorityLabel(p)}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+            <MarkdownEditor
+              label="タスク概要（Markdown）"
+              value={childDesc}
+              onChange={setChildDesc}
+            />
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                disabled={creatingChildTask}
+                onClick={() => setShowAddChildTask(false)}
+                className="rounded-lg border border-slate-300 px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+              >
+                キャンセル
+              </button>
+              <button
+                type="submit"
+                disabled={creatingChildTask || !childTitle.trim()}
+                className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-50"
+              >
+                {creatingChildTask ? "作成中..." : "作成"}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
 
       {selectedWorkItem && (
         <WorkItemModal
