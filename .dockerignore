@@ -1,0 +1,33 @@
+# Python / virtualenvs / caches
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+
+# Node / Frontend build outputs
+node_modules/
+src/frontend/node_modules/
+src/frontend/dist/
+dist/
+
+# Local runtime data (mounted via docker-compose volume)
+data/
+*.db
+*.sqlite3
+*.db-wal
+*.db-shm
+
+# VCS / Docs / Tests / Env
+.git/
+.gitignore
+.gitlab-ci.yml
+.env
+.env.*
+docs/
+tests/
+README.md
+AGENTS.md
+.agents/

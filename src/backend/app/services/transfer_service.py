@@ -1,0 +1,639 @@
+import hashlib
+import io
+import json
+import zipfile
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Literal
+
+from pydantic import ValidationError
+from sqlalchemy import delete, select
+from sqlalchemy.orm import Session
+
+from app.core.config import Settings
+from app.core.exceptions import AppError
+from app.models.comment import TaskComment, WorkItemComment
+from app.models.file import StoredFile, TaskAttachment, WorkItemAttachment
+from app.models.note import Note, NoteFolder
+from app.models.task import ArchiveState, Priority, Task, TaskStatus, utcnow
+from app.models.work_item import WorkItem
+from app.schemas.transfer import (
+    ExportAttachmentRecord,
+    ExportBundle,
+    ExportCounts,
+    ExportData,
+    ExportManifest,
+    ExportNoteFolderRecord,
+    ExportNoteRecord,
+    ExportStoredFileRecord,
+    ExportTaskAttachmentRecord,
+    ExportTaskCommentRecord,
+    ExportTaskRecord,
+    ExportWorkItemCommentRecord,
+    ExportWorkItemRecord,
+    ImportResult,
+    ImportValidationResult,
+)
+from app.services.file_service import compute_relative_storage_path, sanitize_filename
+
+SUPPORTED_FORMAT_VERSION = "1.7"
+ACCEPTED_FORMAT_VERSIONS = {"1.0", "1.1", "1.2", "1.3", "1.4", "1.5", "1.6", "1.7"}
+
+
+def build_export_bundle(db: Session, includes_files: bool) -> ExportBundle:
+    tasks = db.scalars(select(Task).order_by(Task.id)).all()
+    work_items = db.scalars(select(WorkItem).order_by(WorkItem.id)).all()
+    task_comments = db.scalars(select(TaskComment).order_by(TaskComment.id)).all()
+    work_item_comments = db.scalars(select(WorkItemComment).order_by(WorkItemComment.id)).all()
+    stored_files = db.scalars(select(StoredFile).order_by(StoredFile.id)).all()
+    attachments = db.scalars(select(WorkItemAttachment).order_by(WorkItemAttachment.id)).all()
+    task_attachments = db.scalars(select(TaskAttachment).order_by(TaskAttachment.id)).all()
+    note_folders = db.scalars(select(NoteFolder).order_by(NoteFolder.id)).all()
+    notes = db.scalars(select(Note).order_by(Note.id)).all()
+
+    data = ExportData(
+        tasks=[
+            ExportTaskRecord(
+                id=t.id,
+                parent_id=t.parent_id,
+                title=t.title,
+                description=t.description,
+                status=TaskStatus(t.status),
+                priority=Priority(t.priority),
+                archive_state=ArchiveState(t.archive_state),
+                sort_order=t.sort_order,
+                created_at=t.created_at,
+                updated_at=t.updated_at,
+            )
+            for t in tasks
+        ],
+        work_items=[
+            ExportWorkItemRecord(
+                id=w.id,
+                task_id=w.task_id,
+                title=w.title,
+                description=w.description,
+                priority=Priority(w.priority),
+                planned_start_date=w.planned_start_date,
+                planned_end_date=w.planned_end_date,
+                actual_start_date=w.actual_start_date,
+                actual_end_date=w.actual_end_date,
+                sort_order=w.sort_order,
+                created_at=w.created_at,
+                updated_at=w.updated_at,
+            )
+            for w in work_items
+        ],
+        task_comments=[
+            ExportTaskCommentRecord(
+                id=c.id,
+                task_id=c.task_id,
+                body=c.body,
+                created_at=c.created_at,
+                updated_at=c.updated_at,
+            )
+            for c in task_comments
+        ],
+        work_item_comments=[
+            ExportWorkItemCommentRecord(
+                id=c.id,
+                work_item_id=c.work_item_id,
+                body=c.body,
+                created_at=c.created_at,
+                updated_at=c.updated_at,
+            )
+            for c in work_item_comments
+        ],
+        stored_files=[
+            ExportStoredFileRecord(
+                id=f.id,
+                sha256_hash=f.sha256_hash,
+                original_filename=f.original_filename,
+                description=f.description,
+                content_type=f.content_type,
+                file_size=f.file_size,
+                created_at=f.created_at,
+            )
+            for f in stored_files
+        ],
+        work_item_attachments=[
+            ExportAttachmentRecord(
+                id=a.id,
+                work_item_id=a.work_item_id,
+                file_id=a.file_id,
+                display_filename=a.display_filename,
+                description=a.description,
+                created_at=a.created_at,
+                updated_at=a.updated_at,
+            )
+            for a in attachments
+        ],
+        task_attachments=[
+            ExportTaskAttachmentRecord(
+                id=a.id,
+                task_id=a.task_id,
+                file_id=a.file_id,
+                display_filename=a.display_filename,
+                description=a.description,
+                created_at=a.created_at,
+                updated_at=a.updated_at,
+            )
+            for a in task_attachments
+        ],
+        note_folders=[
+            ExportNoteFolderRecord(
+                id=nf.id,
+                parent_id=nf.parent_id,
+                name=nf.name,
+                created_at=nf.created_at,
+                updated_at=nf.updated_at,
+            )
+            for nf in note_folders
+        ],
+        notes=[
+            ExportNoteRecord(
+                id=n.id,
+                folder_id=n.folder_id,
+                title=n.title,
+                content=n.content,
+                created_at=n.created_at,
+                updated_at=n.updated_at,
+            )
+            for n in notes
+        ],
+    )
+    manifest = ExportManifest(
+        format_version=SUPPORTED_FORMAT_VERSION,
+        app="track-flow",
+        exported_at=datetime.now(UTC),
+        includes_files=includes_files,
+        counts=ExportCounts(
+            tasks=len(data.tasks),
+            work_items=len(data.work_items),
+            task_comments=len(data.task_comments),
+            work_item_comments=len(data.work_item_comments),
+            stored_files=len(data.stored_files),
+            work_item_attachments=len(data.work_item_attachments),
+            task_attachments=len(data.task_attachments),
+            note_folders=len(data.note_folders),
+            notes=len(data.notes),
+        ),
+    )
+    return ExportBundle(manifest=manifest, data=data)
+
+
+def build_export_zip(db: Session, settings: Settings) -> bytes:
+    bundle = build_export_bundle(db, includes_files=True)
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, mode="w", compression=zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("manifest.json", bundle.manifest.model_dump_json(indent=2))
+        zf.writestr("data.json", bundle.data.model_dump_json(indent=2))
+        for sf in bundle.data.stored_files:
+            rel_path = compute_relative_storage_path(sf.sha256_hash)
+            phys_path = settings.upload_dir / rel_path
+            if phys_path.is_file():
+                zf.write(phys_path, arcname=f"files/{sf.sha256_hash}")
+    return buf.getvalue()
+
+
+def _parse_upload_payload(
+    raw_bytes: bytes,
+    filename: str | None,
+    settings: Settings,
+) -> tuple[ExportBundle, dict[str, bytes]]:
+    is_zip = zipfile.is_zipfile(io.BytesIO(raw_bytes)) or (
+        filename is not None and filename.lower().endswith(".zip")
+    )
+
+    if not is_zip:
+        try:
+            obj = json.loads(raw_bytes.decode("utf-8"))
+            bundle = ExportBundle.model_validate(obj)
+        except (UnicodeDecodeError, json.JSONDecodeError, ValidationError) as exc:
+            raise AppError(
+                status_code=400,
+                code="INVALID_IMPORT_FORMAT",
+                message="JSONインポートデータの形式が不正です。",
+                details={"reason": str(exc)},
+            ) from exc
+        return bundle, {}
+
+    try:
+        zf = zipfile.ZipFile(io.BytesIO(raw_bytes), mode="r")
+    except zipfile.BadZipFile as exc:
+        raise AppError(
+            status_code=400,
+            code="INVALID_ZIP_ARCHIVE",
+            message="ZIPアーカイブが破損しています。",
+        ) from exc
+
+    with zf:
+        infos = zf.infolist()
+        if len(infos) > settings.max_import_entries:
+            raise AppError(
+                status_code=400,
+                code="ZIP_TOO_MANY_ENTRIES",
+                message="ZIP内のエントリ数が上限を超えています。",
+            )
+        total_uncompressed = 0
+        for info in infos:
+            if info.filename.startswith("/") or ".." in Path(info.filename).parts:
+                raise AppError(
+                    status_code=400,
+                    code="ZIP_PATH_TRAVERSAL",
+                    message="ZIP内に不正なパスが含まれています。",
+                    details={"entry": info.filename},
+                )
+            total_uncompressed += info.file_size
+            if total_uncompressed > settings.max_import_uncompressed_bytes:
+                raise AppError(
+                    status_code=400,
+                    code="ZIP_SIZE_LIMIT_EXCEEDED",
+                    message="ZIPの展開後サイズが上限を超えています。",
+                )
+
+        names = set(zf.namelist())
+        if "manifest.json" not in names or "data.json" not in names:
+            raise AppError(
+                status_code=400,
+                code="INVALID_ZIP_STRUCTURE",
+                message="ZIPアーカイブに manifest.json または data.json が含まれていません。",
+            )
+        try:
+            manifest = ExportManifest.model_validate_json(zf.read("manifest.json"))
+            data = ExportData.model_validate_json(zf.read("data.json"))
+        except ValidationError as exc:
+            raise AppError(
+                status_code=400,
+                code="INVALID_IMPORT_SCHEMA",
+                message="インポートデータのスキーマ検証に失敗しました。",
+                details={"reason": str(exc)},
+            ) from exc
+
+        file_blobs: dict[str, bytes] = {}
+        for info in infos:
+            if info.filename.startswith("files/") and not info.is_dir():
+                hash_name = info.filename.removeprefix("files/")
+                file_blobs[hash_name] = zf.read(info.filename)
+
+    return ExportBundle(manifest=manifest, data=data), file_blobs
+
+
+def _validate_bundle_integrity(
+    db: Session,
+    bundle: ExportBundle,
+    file_blobs: dict[str, bytes],
+) -> ImportValidationResult:
+    errors: list[str] = []
+    warnings: list[str] = []
+
+    if bundle.manifest.format_version not in ACCEPTED_FORMAT_VERSIONS:
+        errors.append(f"未対応のフォーマットバージョンです: {bundle.manifest.format_version}")
+
+    data = bundle.data
+    task_map = {t.id: t for t in data.tasks}
+    if len(task_map) != len(data.tasks):
+        errors.append("タスクIDが重複しています。")
+
+    # Cycle detection & parent existence
+    for t in data.tasks:
+        if t.parent_id is not None and t.parent_id not in task_map:
+            errors.append(f"タスク {t.id} の親タスク {t.parent_id} が存在しません。")
+        visited: set[int] = {t.id}
+        curr = t.parent_id
+        while curr is not None:
+            if curr in visited:
+                errors.append(f"タスク {t.id} に親子関係の循環参照が検出されました。")
+                break
+            visited.add(curr)
+            parent = task_map.get(curr)
+            curr = parent.parent_id if parent else None
+
+    work_item_ids = {w.id for w in data.work_items}
+    for w in data.work_items:
+        if w.task_id not in task_map:
+            errors.append(f"作業項目 {w.id} の所属タスク {w.task_id} が存在しません。")
+
+    for tc in data.task_comments:
+        if tc.task_id not in task_map:
+            errors.append(f"タスクコメント {tc.id} の対象タスク {tc.task_id} が存在しません。")
+
+    for wc in data.work_item_comments:
+        if wc.work_item_id not in work_item_ids:
+            errors.append(
+                f"作業項目コメント {wc.id} の対象作業項目 {wc.work_item_id} が存在しません。"
+            )
+
+    file_map = {f.id: f for f in data.stored_files}
+    seen_att_pairs: set[tuple[int, int]] = set()
+    for a in data.work_item_attachments:
+        if a.work_item_id not in work_item_ids:
+            errors.append(f"添付 {a.id} の作業項目 {a.work_item_id} が存在しません。")
+        if a.file_id not in file_map:
+            errors.append(f"添付 {a.id} のファイル {a.file_id} が存在しません。")
+        pair = (a.work_item_id, a.file_id)
+        if pair in seen_att_pairs:
+            errors.append(
+                f"作業項目 {a.work_item_id} に同一ファイル {a.file_id} が重複しています。"
+            )
+        seen_att_pairs.add(pair)
+
+    seen_task_att_pairs: set[tuple[int, int]] = set()
+    for ta in data.task_attachments:
+        if ta.task_id not in task_map:
+            errors.append(f"タスク添付 {ta.id} のタスク {ta.task_id} が存在しません。")
+        if ta.file_id not in file_map:
+            errors.append(f"タスク添付 {ta.id} のファイル {ta.file_id} が存在しません。")
+        t_pair = (ta.task_id, ta.file_id)
+        if t_pair in seen_task_att_pairs:
+            errors.append(
+                f"タスク {ta.task_id} に同一ファイル {ta.file_id} が重複しています。"
+            )
+        seen_task_att_pairs.add(t_pair)
+
+    existing_hashes = set(db.scalars(select(StoredFile.sha256_hash)).all())
+    duplicate_files_count = 0
+
+    for sf in data.stored_files:
+        if sf.sha256_hash in existing_hashes:
+            duplicate_files_count += 1
+        if sf.sha256_hash in file_blobs:
+            actual_hash = hashlib.sha256(file_blobs[sf.sha256_hash]).hexdigest()
+            if actual_hash != sf.sha256_hash:
+                errors.append(f"ファイル {sf.original_filename} のSHA-256ハッシュが一致しません。")
+        elif bundle.manifest.includes_files:
+            errors.append(f"ZIP内にファイル実体が不足しています: {sf.sha256_hash}")
+        elif sf.sha256_hash not in existing_hashes:
+            warnings.append(
+                f"ファイル実体が含まれていません（メタデータのみ）: {sf.original_filename}"
+            )
+
+    # Note folders cycle & reference checks
+    folder_map = {nf.id: nf for nf in data.note_folders}
+    if len(folder_map) != len(data.note_folders):
+        errors.append("ノートフォルダIDが重複しています。")
+    for nf in data.note_folders:
+        if nf.parent_id is not None and nf.parent_id not in folder_map:
+            errors.append(f"ノートフォルダ {nf.id} の親フォルダ {nf.parent_id} が存在しません。")
+        visited_nf: set[int] = {nf.id}
+        curr_nf = nf.parent_id
+        while curr_nf is not None:
+            if curr_nf in visited_nf:
+                errors.append(f"ノートフォルダ {nf.id} に親子関係の循環参照が検出されました。")
+                break
+            visited_nf.add(curr_nf)
+            parent_nf = folder_map.get(curr_nf)
+            curr_nf = parent_nf.parent_id if parent_nf else None
+
+    for n in data.notes:
+        if n.folder_id is not None and n.folder_id not in folder_map:
+            errors.append(f"ノート {n.id} の所属フォルダ {n.folder_id} が存在しません。")
+
+    counts = ExportCounts(
+        tasks=len(data.tasks),
+        work_items=len(data.work_items),
+        task_comments=len(data.task_comments),
+        work_item_comments=len(data.work_item_comments),
+        stored_files=len(data.stored_files),
+        work_item_attachments=len(data.work_item_attachments),
+        task_attachments=len(data.task_attachments),
+        note_folders=len(data.note_folders),
+        notes=len(data.notes),
+    )
+
+    return ImportValidationResult(
+        valid=len(errors) == 0,
+        format_version=bundle.manifest.format_version,
+        includes_files=bundle.manifest.includes_files,
+        counts=counts,
+        duplicate_files_count=duplicate_files_count,
+        warnings=warnings,
+        errors=errors,
+    )
+
+
+def validate_import_bytes(
+    db: Session,
+    settings: Settings,
+    raw_bytes: bytes,
+    filename: str | None = None,
+) -> ImportValidationResult:
+    bundle, file_blobs = _parse_upload_payload(raw_bytes, filename, settings)
+    return _validate_bundle_integrity(db, bundle, file_blobs)
+
+
+def execute_import_bytes(
+    db: Session,
+    settings: Settings,
+    raw_bytes: bytes,
+    mode: Literal["merge", "replace"] = "merge",
+    filename: str | None = None,
+) -> ImportResult:
+    bundle, file_blobs = _parse_upload_payload(raw_bytes, filename, settings)
+    validation = _validate_bundle_integrity(db, bundle, file_blobs)
+    if not validation.valid:
+        raise AppError(
+            status_code=400,
+            code="IMPORT_VALIDATION_FAILED",
+            message="インポートデータの検証に失敗しました。",
+            details={"errors": validation.errors},
+        )
+
+    data = bundle.data
+    newly_written_paths: list[Path] = []
+    reused_files_count = 0
+    old_orphan_paths: list[Path] = []
+
+    try:
+        if mode == "replace":
+            existing_stored = db.scalars(select(StoredFile)).all()
+            incoming_hashes = {sf.sha256_hash for sf in data.stored_files}
+            for sf_old in existing_stored:
+                if sf_old.sha256_hash not in incoming_hashes:
+                    old_orphan_paths.append(settings.upload_dir / sf_old.stored_path)
+
+            db.execute(delete(WorkItemAttachment))
+            db.execute(delete(TaskAttachment))
+            db.execute(delete(WorkItemComment))
+            db.execute(delete(TaskComment))
+            db.execute(delete(WorkItem))
+            db.execute(delete(Task))
+            db.execute(delete(StoredFile))
+            db.execute(delete(Note))
+            db.execute(delete(NoteFolder))
+            db.flush()
+
+        # 1. Tasks (insert without parent_id first, then update parent_id via remap)
+        task_id_map: dict[int, int] = {}
+        new_tasks: dict[int, Task] = {}
+        for t in data.tasks:
+            now = utcnow()
+            model = Task(
+                parent_id=None,
+                title=t.title,
+                description=t.description,
+                status=t.status.value,
+                priority=t.priority.value,
+                archive_state=t.archive_state.value,
+                sort_order=t.sort_order,
+                created_at=t.created_at or now,
+                updated_at=t.updated_at or now,
+            )
+            db.add(model)
+            db.flush()
+            task_id_map[t.id] = model.id
+            new_tasks[t.id] = model
+
+        for t in data.tasks:
+            if t.parent_id is not None:
+                new_tasks[t.id].parent_id = task_id_map[t.parent_id]
+        db.flush()
+
+        # 2. Work items
+        wi_id_map: dict[int, int] = {}
+        for w in data.work_items:
+            now = utcnow()
+            wi = WorkItem(
+                task_id=task_id_map[w.task_id],
+                title=w.title,
+                description=w.description,
+                priority=w.priority.value,
+                planned_start_date=w.planned_start_date,
+                planned_end_date=w.planned_end_date,
+                actual_start_date=w.actual_start_date,
+                actual_end_date=w.actual_end_date,
+                sort_order=w.sort_order,
+                created_at=w.created_at or now,
+                updated_at=w.updated_at or now,
+            )
+            db.add(wi)
+            db.flush()
+            wi_id_map[w.id] = wi.id
+
+        # 3. Comments
+        for tc in data.task_comments:
+            now = utcnow()
+            db.add(
+                TaskComment(
+                    task_id=task_id_map[tc.task_id],
+                    body=tc.body,
+                    created_at=tc.created_at or now,
+                    updated_at=tc.updated_at or now,
+                )
+            )
+        for wc in data.work_item_comments:
+            now = utcnow()
+            db.add(
+                WorkItemComment(
+                    work_item_id=wi_id_map[wc.work_item_id],
+                    body=wc.body,
+                    created_at=wc.created_at or now,
+                    updated_at=wc.updated_at or now,
+                )
+            )
+
+        # 4. Stored files (deduplicate by sha256_hash, never overwrite existing disk file)
+        file_id_map: dict[int, int] = {}
+        existing_by_hash = {sf.sha256_hash: sf for sf in db.scalars(select(StoredFile)).all()}
+        for sf in data.stored_files:
+            if sf.sha256_hash in existing_by_hash:
+                file_id_map[sf.id] = existing_by_hash[sf.sha256_hash].id
+                reused_files_count += 1
+                continue
+
+            rel_path = compute_relative_storage_path(sf.sha256_hash)
+            phys_path = settings.upload_dir / rel_path
+            if sf.sha256_hash in file_blobs and not phys_path.exists():
+                phys_path.parent.mkdir(parents=True, exist_ok=True)
+                phys_path.write_bytes(file_blobs[sf.sha256_hash])
+                newly_written_paths.append(phys_path)
+
+            model_sf = StoredFile(
+                sha256_hash=sf.sha256_hash,
+                stored_path=rel_path,
+                original_filename=sanitize_filename(sf.original_filename),
+                description=sf.description,
+                content_type=sf.content_type,
+                file_size=sf.file_size,
+                created_at=sf.created_at or utcnow(),
+            )
+            db.add(model_sf)
+            db.flush()
+            existing_by_hash[sf.sha256_hash] = model_sf
+            file_id_map[sf.id] = model_sf.id
+
+        # 5. Attachments
+        for a in data.work_item_attachments:
+            now = utcnow()
+            db.add(
+                WorkItemAttachment(
+                    work_item_id=wi_id_map[a.work_item_id],
+                    file_id=file_id_map[a.file_id],
+                    display_filename=sanitize_filename(a.display_filename),
+                    description=a.description,
+                    created_at=a.created_at or now,
+                    updated_at=a.updated_at or now,
+                )
+            )
+        for ta in data.task_attachments:
+            now = utcnow()
+            db.add(
+                TaskAttachment(
+                    task_id=task_id_map[ta.task_id],
+                    file_id=file_id_map[ta.file_id],
+                    display_filename=sanitize_filename(ta.display_filename),
+                    description=ta.description,
+                    created_at=ta.created_at or now,
+                    updated_at=ta.updated_at or now,
+                )
+            )
+
+        # 6. Note folders & notes
+        nf_id_map: dict[int, int] = {}
+        new_folders: dict[int, NoteFolder] = {}
+        for nf in data.note_folders:
+            now = utcnow()
+            model_nf = NoteFolder(
+                parent_id=None,
+                name=nf.name,
+                created_at=nf.created_at or now,
+                updated_at=nf.updated_at or now,
+            )
+            db.add(model_nf)
+            db.flush()
+            nf_id_map[nf.id] = model_nf.id
+            new_folders[nf.id] = model_nf
+
+        for nf in data.note_folders:
+            if nf.parent_id is not None:
+                new_folders[nf.id].parent_id = nf_id_map[nf.parent_id]
+        db.flush()
+
+        for n in data.notes:
+            now = utcnow()
+            db.add(
+                Note(
+                    folder_id=nf_id_map[n.folder_id] if n.folder_id is not None else None,
+                    title=n.title,
+                    content=n.content,
+                    created_at=n.created_at or now,
+                    updated_at=n.updated_at or now,
+                )
+            )
+
+        db.commit()
+    except Exception:
+        db.rollback()
+        for path in newly_written_paths:
+            path.unlink(missing_ok=True)
+        raise
+
+    for old_path in old_orphan_paths:
+        old_path.unlink(missing_ok=True)
+
+    return ImportResult(
+        mode=mode,
+        imported_counts=validation.counts,
+        reused_files_count=reused_files_count,
+        warnings=validation.warnings,
+    )

@@ -1,0 +1,471 @@
+import type {
+  ArchiveState,
+  Attachment,
+  ImportResult,
+  ImportValidationResult,
+  NoteDetail,
+  NoteFolder,
+  NoteTreeResponse,
+  PeriodReportResponse,
+  Priority,
+  SearchEntityType,
+  SearchResponse,
+  StoredFile,
+  StoredFileDetail,
+  TaskAttachment,
+  TaskComment,
+  TaskDetail,
+  TaskStatus,
+  TaskSummary,
+  TaskZipImportResult,
+  WorkItemComment,
+  WorkItemDetail,
+} from "../types/api";
+
+const API_BASE = "/api/v1";
+
+export class ApiError extends Error {
+  status: number;
+  code: string;
+  details: Record<string, unknown>;
+
+  constructor(status: number, code: string, message: string, details: Record<string, unknown> = {}) {
+    super(message);
+    this.status = status;
+    this.code = code;
+    this.details = details;
+  }
+}
+
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(`${API_BASE}${path}`, init);
+  if (!res.ok) {
+    let code = "HTTP_ERROR";
+    let message = `リクエストに失敗しました (${res.status})`;
+    let details: Record<string, unknown> = {};
+    try {
+      const body = await res.json();
+      if (body?.error) {
+        code = body.error.code ?? code;
+        message = body.error.message ?? message;
+        details = body.error.details ?? details;
+      }
+    } catch {
+      // ignore parse failure
+    }
+    throw new ApiError(res.status, code, message, details);
+  }
+  if (res.status === 204) return undefined as T;
+  return (await res.json()) as T;
+}
+
+export const api = {
+  // Tasks
+  listTasks(params?: {
+    q?: string;
+    date_from?: string;
+    date_to?: string;
+    status?: TaskStatus[];
+    exclude_status?: TaskStatus[];
+    archive_state?: ArchiveState[];
+    include_archived?: boolean;
+  }): Promise<TaskSummary[]> {
+    const qs = new URLSearchParams();
+    if (params?.q) qs.set("q", params.q);
+    if (params?.date_from) qs.set("date_from", params.date_from);
+    if (params?.date_to) qs.set("date_to", params.date_to);
+    if (params?.status) {
+      for (const s of params.status) qs.append("status", s);
+    }
+    if (params?.exclude_status) {
+      for (const s of params.exclude_status) qs.append("exclude_status", s);
+    }
+    if (params?.archive_state) {
+      for (const a of params.archive_state) qs.append("archive_state", a);
+    }
+    if (params?.include_archived) {
+      qs.set("include_archived", "true");
+    }
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    return request<TaskSummary[]>(`/tasks${suffix}`);
+  },
+  createTask(payload: {
+    title: string;
+    description?: string;
+    parent_id?: number | null;
+    status?: TaskStatus;
+    priority?: Priority;
+    archive_state?: ArchiveState;
+  }): Promise<TaskSummary> {
+    return request<TaskSummary>("/tasks", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+  },
+  getTask(taskId: number): Promise<TaskDetail> {
+    return request<TaskDetail>(`/tasks/${taskId}`);
+  },
+  updateTask(
+    taskId: number,
+    payload: {
+      title?: string;
+      description?: string;
+      parent_id?: number | null;
+      status?: TaskStatus;
+      priority?: Priority;
+      archive_state?: ArchiveState;
+    },
+  ): Promise<TaskDetail> {
+    return request<TaskDetail>(`/tasks/${taskId}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+  },
+  deleteTask(taskId: number): Promise<void> {
+    return request<void>(`/tasks/${taskId}`, { method: "DELETE" });
+  },
+  getTaskExportUrl(taskId: number): string {
+    return `${API_BASE}/tasks/${taskId}/export`;
+  },
+  importTaskZip(file: File, parentId?: number | null): Promise<TaskZipImportResult> {
+    const form = new FormData();
+    form.append("file", file);
+    if (parentId !== undefined && parentId !== null) {
+      form.append("parent_id", String(parentId));
+    }
+    return request<TaskZipImportResult>("/tasks/import", {
+      method: "POST",
+      body: form,
+    });
+  },
+  reorderTasks(taskIds: number[]): Promise<TaskSummary[]> {
+    return request<TaskSummary[]>("/tasks/reorder", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ task_ids: taskIds }),
+    });
+  },
+
+  // Work Items
+  createWorkItem(
+    taskId: number,
+    payload: {
+      title: string;
+      description?: string;
+      priority?: Priority;
+      planned_start_date?: string | null;
+      planned_end_date?: string | null;
+      actual_start_date?: string | null;
+      actual_end_date?: string | null;
+    },
+  ): Promise<WorkItemDetail> {
+    return request<WorkItemDetail>(`/tasks/${taskId}/work-items`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+  },
+  updateWorkItem(
+    itemId: number,
+    payload: {
+      title?: string;
+      description?: string;
+      priority?: Priority;
+      planned_start_date?: string | null;
+      planned_end_date?: string | null;
+      actual_start_date?: string | null;
+      actual_end_date?: string | null;
+      sort_order?: number;
+    },
+  ): Promise<WorkItemDetail> {
+    return request<WorkItemDetail>(`/work-items/${itemId}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+  },
+  reorderWorkItems(taskId: number, workItemIds: number[]): Promise<WorkItemDetail[]> {
+    return request<WorkItemDetail[]>(`/tasks/${taskId}/work-items/reorder`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ work_item_ids: workItemIds }),
+    });
+  },
+  updateWorkItemSchedule(
+    itemId: number,
+    payload: { planned_start_date: string | null; planned_end_date: string | null },
+  ): Promise<WorkItemDetail> {
+    return request<WorkItemDetail>(`/work-items/${itemId}/schedule`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+  },
+  deleteWorkItem(itemId: number): Promise<void> {
+    return request<void>(`/work-items/${itemId}`, { method: "DELETE" });
+  },
+
+  // Comments
+  createTaskComment(taskId: number, body: string): Promise<TaskComment> {
+    return request<TaskComment>(`/tasks/${taskId}/comments`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ body }),
+    });
+  },
+  updateTaskComment(commentId: number, body: string): Promise<TaskComment> {
+    return request<TaskComment>(`/task-comments/${commentId}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ body }),
+    });
+  },
+  deleteTaskComment(commentId: number): Promise<void> {
+    return request<void>(`/task-comments/${commentId}`, { method: "DELETE" });
+  },
+  createWorkItemComment(itemId: number, body: string): Promise<WorkItemComment> {
+    return request<WorkItemComment>(`/work-items/${itemId}/comments`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ body }),
+    });
+  },
+  updateWorkItemComment(commentId: number, body: string): Promise<WorkItemComment> {
+    return request<WorkItemComment>(`/work-item-comments/${commentId}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ body }),
+    });
+  },
+  deleteWorkItemComment(commentId: number): Promise<void> {
+    return request<void>(`/work-item-comments/${commentId}`, { method: "DELETE" });
+  },
+
+  // Attachments & Files
+  uploadAttachment(itemId: number, file: File, description: string): Promise<Attachment> {
+    const form = new FormData();
+    form.append("file", file);
+    form.append("description", description);
+    return request<Attachment>(`/work-items/${itemId}/attachments`, {
+      method: "POST",
+      body: form,
+    });
+  },
+  linkExistingFile(
+    itemId: number,
+    payload: { file_id: number; display_filename?: string; description?: string },
+  ): Promise<Attachment> {
+    return request<Attachment>(`/work-items/${itemId}/attachments/link`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+  },
+  updateAttachment(
+    attachmentId: number,
+    payload: { display_filename?: string; description?: string },
+  ): Promise<Attachment> {
+    return request<Attachment>(`/attachments/${attachmentId}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+  },
+  unlinkAttachment(attachmentId: number): Promise<void> {
+    return request<void>(`/attachments/${attachmentId}`, { method: "DELETE" });
+  },
+  uploadTaskAttachment(taskId: number, file: File, description: string): Promise<TaskAttachment> {
+    const form = new FormData();
+    form.append("file", file);
+    form.append("description", description);
+    return request<TaskAttachment>(`/tasks/${taskId}/attachments`, {
+      method: "POST",
+      body: form,
+    });
+  },
+  linkExistingFileToTask(
+    taskId: number,
+    payload: { file_id: number; display_filename?: string; description?: string },
+  ): Promise<TaskAttachment> {
+    return request<TaskAttachment>(`/tasks/${taskId}/attachments/link`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+  },
+  updateTaskAttachment(
+    attachmentId: number,
+    payload: { display_filename?: string; description?: string },
+  ): Promise<TaskAttachment> {
+    return request<TaskAttachment>(`/task-attachments/${attachmentId}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+  },
+  unlinkTaskAttachment(attachmentId: number): Promise<void> {
+    return request<void>(`/task-attachments/${attachmentId}`, { method: "DELETE" });
+  },
+  listFiles(params?: { q?: string; content_type?: string; orphans_only?: boolean }): Promise<StoredFile[]> {
+    const qs = new URLSearchParams();
+    if (params?.q) qs.set("q", params.q);
+    if (params?.content_type) qs.set("content_type", params.content_type);
+    if (params?.orphans_only) qs.set("orphans_only", "true");
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    return request<StoredFile[]>(`/files${suffix}`);
+  },
+  getFileDetail(fileId: number): Promise<StoredFileDetail> {
+    return request<StoredFileDetail>(`/files/${fileId}`);
+  },
+  updateFile(fileId: number, payload: { description: string }): Promise<StoredFileDetail> {
+    return request<StoredFileDetail>(`/files/${fileId}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+  },
+  getFileDownloadUrl(fileId: number, filename?: string): string {
+    const qs = filename ? `?filename=${encodeURIComponent(filename)}` : "";
+    return `${API_BASE}/files/${fileId}/download${qs}`;
+  },
+  deleteFile(fileId: number, force = false): Promise<void> {
+    const suffix = force ? "?force=true" : "";
+    return request<void>(`/files/${fileId}${suffix}`, { method: "DELETE" });
+  },
+  cleanupOrphanFiles(): Promise<{ deleted_count: number; freed_bytes: number }> {
+    return request<{ deleted_count: number; freed_bytes: number }>("/files/orphans", {
+      method: "DELETE",
+    });
+  },
+
+  // Export & Import
+  getExportUrl(format: "zip" | "json"): string {
+    return `${API_BASE}/export?format=${format}`;
+  },
+  validateImport(file: File): Promise<ImportValidationResult> {
+    const form = new FormData();
+    form.append("file", file);
+    return request<ImportValidationResult>("/import/validate", {
+      method: "POST",
+      body: form,
+    });
+  },
+  executeImport(file: File, mode: "merge" | "replace"): Promise<ImportResult> {
+    const form = new FormData();
+    form.append("file", file);
+    return request<ImportResult>(`/import?mode=${mode}`, {
+      method: "POST",
+      body: form,
+    });
+  },
+
+  // Notes & Note Folders
+  getNoteTree(): Promise<NoteTreeResponse> {
+    return request<NoteTreeResponse>("/notes/tree");
+  },
+  createNoteFolder(payload: { name: string; parent_id?: number | null }): Promise<NoteFolder> {
+    return request<NoteFolder>("/note-folders", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+  },
+  updateNoteFolder(
+    folderId: number,
+    payload: { name?: string; parent_id?: number | null },
+  ): Promise<NoteFolder> {
+    return request<NoteFolder>(`/note-folders/${folderId}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+  },
+  deleteNoteFolder(folderId: number): Promise<void> {
+    return request<void>(`/note-folders/${folderId}`, { method: "DELETE" });
+  },
+  createNote(payload: {
+    title: string;
+    content?: string;
+    folder_id?: number | null;
+  }): Promise<NoteDetail> {
+    return request<NoteDetail>("/notes", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+  },
+  getNote(noteId: number): Promise<NoteDetail> {
+    return request<NoteDetail>(`/notes/${noteId}`);
+  },
+  updateNote(
+    noteId: number,
+    payload: { title?: string; content?: string; folder_id?: number | null },
+  ): Promise<NoteDetail> {
+    return request<NoteDetail>(`/notes/${noteId}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+  },
+  deleteNote(noteId: number): Promise<void> {
+    return request<void>(`/notes/${noteId}`, { method: "DELETE" });
+  },
+  getNoteDownloadUrl(noteId: number): string {
+    return `${API_BASE}/notes/${noteId}/download`;
+  },
+
+  // Period Activity Reports
+  getPeriodReport(params: {
+    date_from: string;
+    date_to: string;
+    period_label?: string;
+    tz_offset_minutes?: number;
+  }): Promise<PeriodReportResponse> {
+    const qs = new URLSearchParams({
+      date_from: params.date_from,
+      date_to: params.date_to,
+    });
+    if (params.period_label) qs.set("period_label", params.period_label);
+    if (params.tz_offset_minutes !== undefined) {
+      qs.set("tz_offset_minutes", String(params.tz_offset_minutes));
+    }
+    return request<PeriodReportResponse>(`/reports/period?${qs.toString()}`);
+  },
+  getPeriodReportDownloadUrl(params: {
+    date_from: string;
+    date_to: string;
+    period_label?: string;
+    tz_offset_minutes?: number;
+  }): string {
+    const qs = new URLSearchParams({
+      date_from: params.date_from,
+      date_to: params.date_to,
+    });
+    if (params.period_label) qs.set("period_label", params.period_label);
+    if (params.tz_offset_minutes !== undefined) {
+      qs.set("tz_offset_minutes", String(params.tz_offset_minutes));
+    }
+    return `${API_BASE}/reports/period/markdown?${qs.toString()}`;
+  },
+
+  // Global Text Search
+  searchTexts(params?: {
+    q?: string;
+    types?: SearchEntityType[];
+    limit?: number;
+    offset?: number;
+  }): Promise<SearchResponse> {
+    const qs = new URLSearchParams();
+    qs.set("q", params?.q ?? "");
+    if (params?.types) {
+      for (const t of params.types) {
+        qs.append("types", t);
+      }
+    }
+    if (params?.limit !== undefined) qs.set("limit", String(params.limit));
+    if (params?.offset !== undefined) qs.set("offset", String(params.offset));
+    return request<SearchResponse>(`/search?${qs.toString()}`);
+  },
+};
