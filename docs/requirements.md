@@ -90,6 +90,7 @@ erDiagram
 | F-MD-02 | 入力・プレビュー | 編集時に Markdown ソースの入力と HTML プレビューの確認ができる（タブ切替または分割表示）。 |
 | F-MD-03 | サポート書式 | 以下のプラットフォームの Markdown 書式をサポートする（詳細は次節参照）。<br>- GitHub (GFM / Alerts)<br>- GitLab (GLFM)<br>- MkDocs (Admonitions 等)<br>- Docusaurus (Admonitions 等) |
 | F-MD-04 | XSS 対策（サニタイズ） | Markdown から変換された HTML は必ずホワイトリスト方式でサニタイズし、悪意あるスクリプト実行を防止する。 |
+| F-MD-05 | リンクの別タブ表示 | Markdown 内のハイパーリンク（ページ内アンカー `#...` を除く）は `target="_blank"` および `rel="noopener noreferrer"` を付与し、新しいタブ・ウィンドウで開く。 |
 
 #### サポート対象 Markdown 書式の詳細一覧
 

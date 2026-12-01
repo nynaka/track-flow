@@ -71,5 +71,32 @@ describe("Markdown 4-platform pipeline & XSS sanitization", () => {
     expect(html).not.toContain("<script");
     expect(html).not.toContain("onerror");
     expect(html).not.toContain("javascript:");
+    expect(html).not.toContain('target="_blank"');
+  });
+
+  it("opens hyperlinks in a new tab with noopener noreferrer", () => {
+    const md = [
+      "[Example](https://example.com)",
+      "https://github.com/example/repo",
+      "[Task 1](/tasks/1)",
+    ].join("\n\n");
+    const html = renderMarkdownToSafeHtml(md);
+    expect(html).toContain(
+      '<a href="https://example.com" target="_blank" rel="noopener noreferrer">Example</a>',
+    );
+    expect(html).toContain(
+      '<a href="https://github.com/example/repo" target="_blank" rel="noopener noreferrer">https://github.com/example/repo</a>',
+    );
+    expect(html).toContain(
+      '<a href="/tasks/1" target="_blank" rel="noopener noreferrer">Task 1</a>',
+    );
+  });
+
+  it("keeps in-page anchor links and footnotes in the same tab", () => {
+    const md = ["[Jump](#section)", "", "Footnote[^1]", "", "[^1]: Note detail"].join("\n");
+    const html = renderMarkdownToSafeHtml(md);
+    expect(html).toContain('<a href="#section">Jump</a>');
+    expect(html).not.toContain('href="#section" target="_blank"');
+    expect(html).not.toContain('target="_blank"');
   });
 });

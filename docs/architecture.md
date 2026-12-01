@@ -407,6 +407,7 @@ flowchart TD
 | Docusaurus Admonitions（`:::note` 〜 `:::`） | `remark-directive` + カスタムプラグインで共通 Admonition AST へ変換 |
 | コードハイライト | `rehype-highlight` または `shiki` |
 | **XSS サニタイズ（必須）** | `rehype-sanitize`（許可タグ・属性を明示したカスタムスキーマ）または `DOMPurify` を必ず最終段に通す |
+| **リンクの別タブ表示** | サニタイズ後のカスタム rehype プラグイン（`rehypeOpenLinksInNewTab`）で、ページ内アンカー（`#...`）以外の `href` を持つ `<a>` 要素に `target="_blank"` と `rel="noopener noreferrer"` を付与 |
 
 ---
 
