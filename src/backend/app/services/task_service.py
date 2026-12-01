@@ -64,6 +64,7 @@ def serialize_work_item_detail(item: WorkItem) -> WorkItemDetail:
         planned_end_date=item.planned_end_date,
         actual_start_date=item.actual_start_date,
         actual_end_date=item.actual_end_date,
+        progress=item.progress,
         sort_order=item.sort_order,
         attachment_count=len(item.attachments),
         comment_count=len(item.comments),
@@ -147,6 +148,7 @@ def list_tasks(
         p_end = agg.planned_end_date if agg else None
         a_start = agg.actual_start_date if agg else None
         a_end = agg.actual_end_date if agg else None
+        agg_progress = agg.progress if agg else None
         wi_count = agg.work_item_count if agg else 0
 
         if (
@@ -183,6 +185,7 @@ def list_tasks(
                 planned_end_date=p_end,
                 actual_start_date=a_start,
                 actual_end_date=a_end,
+                progress=agg_progress,
                 work_item_count=wi_count,
                 created_at=task.created_at,
                 updated_at=task.updated_at,

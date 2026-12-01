@@ -17,6 +17,7 @@ export interface TaskSummary {
   planned_end_date: string | null;
   actual_start_date: string | null;
   actual_end_date: string | null;
+  progress?: number | null;
   work_item_count: number;
   created_at: string;
   updated_at: string;
@@ -82,6 +83,7 @@ export interface WorkItemDetail {
   planned_end_date: string | null;
   actual_start_date: string | null;
   actual_end_date: string | null;
+  progress?: number;
   sort_order: number;
   attachment_count: number;
   comment_count: number;
@@ -217,6 +219,7 @@ export interface PeriodReportWorkItem {
   planned_end_date: string | null;
   actual_start_date: string | null;
   actual_end_date: string | null;
+  progress?: number;
   sort_order: number;
   match_reasons: string[];
   comments: WorkItemComment[];

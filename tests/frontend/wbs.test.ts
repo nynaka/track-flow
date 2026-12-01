@@ -3,6 +3,7 @@ import {
   addDays,
   applyBarDragDelta,
   buildTaskTree,
+  computeLightningLine,
   computeTimelineRange,
   diffDays,
   reorderList,
@@ -66,5 +67,46 @@ describe("WBS utilities", () => {
     expect(reorderList(items, -1, 2)).toEqual(["a", "b", "c", "d"]);
     expect(reorderList(items, 0, 10)).toEqual(["a", "b", "c", "d"]);
     expect(items).toEqual(["a", "b", "c", "d"]);
+  });
+
+  it("computes WBS lightning line points for behind, on-track, ahead, future, and completed rows", () => {
+    // Timeline starts at 2026-05-01, dayWidth = 10px, rowHeight = 56px
+    // Base date = 2026-05-05 -> end of day 5 -> baseX = (4 + 1) * 10 = 50
+    const result = computeLightningLine(
+      [
+        // 1. 2026-05-01..2026-05-10 (10 days, 0..100px), progress 50% -> x=50 (on_track)
+        { plannedStart: "2026-05-01", plannedEnd: "2026-05-10", progress: 50 },
+        // 2. 2026-05-01..2026-05-10, progress 20% -> x=20 < 50 (behind)
+        { plannedStart: "2026-05-01", plannedEnd: "2026-05-10", progress: 20 },
+        // 3. 2026-05-01..2026-05-10, progress 80% -> x=80 > 50 (ahead)
+        { plannedStart: "2026-05-01", plannedEnd: "2026-05-10", progress: 80 },
+        // 4. Past completed (2026-05-01..2026-05-03, 100%) -> stays on baseX=50 (on_track)
+        { plannedStart: "2026-05-01", plannedEnd: "2026-05-03", progress: 100 },
+        // 5. Future not started (2026-05-08..2026-05-12, 0%) -> stays on baseX=50 (neutral)
+        { plannedStart: "2026-05-08", plannedEnd: "2026-05-12", progress: 0 },
+        // 6. Future started early (2026-05-08..2026-05-12, 50%) -> x=70 + 25 = 95 (ahead)
+        { plannedStart: "2026-05-08", plannedEnd: "2026-05-12", progress: 50 },
+        // 7. Unscheduled -> stays on baseX=50 (neutral)
+        { plannedStart: null, plannedEnd: null, progress: null },
+      ],
+      "2026-05-01",
+      "2026-05-05",
+      10,
+      56,
+    );
+
+    expect(result.baseX).toBe(50);
+    expect(result.totalHeight).toBe(7 * 56);
+    expect(result.points.map((p) => [p.x, p.status])).toEqual([
+      [50, "on_track"],
+      [20, "behind"],
+      [80, "ahead"],
+      [50, "on_track"],
+      [50, "neutral"],
+      [95, "ahead"],
+      [50, "neutral"],
+    ]);
+    expect(result.polylinePoints.startsWith("50,0 ")).toBe(true);
+    expect(result.polylinePoints.endsWith(` 50,${7 * 56}`)).toBe(true);
   });
 });

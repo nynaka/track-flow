@@ -138,6 +138,7 @@ export function TaskListPage() {
         plannedEnd: node.item.planned_end_date,
         actualStart: node.item.actual_start_date,
         actualEnd: node.item.actual_end_date,
+        progress: node.item.progress ?? null,
       })),
     [flatVisible],
   );

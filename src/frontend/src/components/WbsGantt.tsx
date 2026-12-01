@@ -1,18 +1,22 @@
-import { GripVertical, MessageSquare, Paperclip, Trash2 } from "lucide-react";
+import { GripVertical, MessageSquare, Paperclip, Trash2, Zap } from "lucide-react";
 import { useMemo, useRef, useState } from "react";
 import type { Priority, TaskStatus } from "../types/api";
 import { getPrioritySurfaceClass } from "../utils/priority";
 import {
   addDays,
   applyBarDragDelta,
+  computeLightningLine,
   computeTimelineRange,
   diffDays,
   getDayWidthPx,
+  getTodayIsoDate,
   type BarDragMode,
   type WbsScale,
 } from "../utils/wbs";
 import { PriorityBadge } from "./PriorityBadge";
 import { TaskStatusBadge } from "./TaskStatusBadge";
+
+const WBS_ROW_HEIGHT_PX = 56;
 
 export interface WbsRowItem {
   id: number;
@@ -28,6 +32,7 @@ export interface WbsRowItem {
   plannedEnd: string | null;
   actualStart: string | null;
   actualEnd: string | null;
+  progress?: number | null;
   interactive?: boolean;
   reorderable?: boolean;
   deletable?: boolean;
@@ -38,6 +43,8 @@ interface WbsGanttProps {
   scale: WbsScale;
   onScaleChange: (scale: WbsScale) => void;
   interactive?: boolean;
+  defaultShowLightningLine?: boolean;
+  defaultBaseDate?: string;
   onScheduleCommit?: (id: number, plannedStart: string, plannedEnd: string) => Promise<void>;
   onRowClick?: (id: number, row: WbsRowItem) => void;
   onRowReorder?: (fromIndex: number, toIndex: number) => Promise<void>;
@@ -64,6 +71,8 @@ export function WbsGantt({
   scale,
   onScaleChange,
   interactive = false,
+  defaultShowLightningLine = true,
+  defaultBaseDate,
   onScheduleCommit,
   onRowClick,
   onRowReorder,
@@ -73,6 +82,8 @@ export function WbsGantt({
   const dragRef = useRef<DragState | null>(null);
   const [draggingRowIdx, setDraggingRowIdx] = useState<number | null>(null);
   const [dragOverRowIdx, setDragOverRowIdx] = useState<number | null>(null);
+  const [showLightningLine, setShowLightningLine] = useState<boolean>(defaultShowLightningLine);
+  const [baseDate, setBaseDate] = useState<string>(() => defaultBaseDate ?? getTodayIsoDate());
   const reorderable = Boolean(onRowReorder);
   const hasInteractiveRows = interactive && rows.some((r) => r.interactive !== false);
   const hasReorderableRows = reorderable && rows.some((r) => r.reorderable !== false);
@@ -83,11 +94,34 @@ export function WbsGantt({
       ranges.push({ start: r.plannedStart, end: r.plannedEnd });
       ranges.push({ start: r.actualStart, end: r.actualEnd });
     }
+    if (showLightningLine && baseDate) {
+      ranges.push({ start: baseDate, end: baseDate });
+    }
     return computeTimelineRange(ranges);
-  }, [rows]);
+  }, [rows, showLightningLine, baseDate]);
 
   const dayWidth = getDayWidthPx(scale);
   const totalWidth = timeline.totalDays * dayWidth;
+
+  const lightningData = useMemo(() => {
+    if (!showLightningLine || !baseDate || rows.length === 0) return null;
+    const effectiveRows = rows.map((row) => {
+      const rowKey = getRowKey(row);
+      const isDraggingThis = drag?.rowKey === rowKey;
+      return {
+        plannedStart: isDraggingThis ? drag.previewStart : row.plannedStart,
+        plannedEnd: isDraggingThis ? drag.previewEnd : row.plannedEnd,
+        progress: row.progress,
+      };
+    });
+    return computeLightningLine(
+      effectiveRows,
+      timeline.start,
+      baseDate,
+      dayWidth,
+      WBS_ROW_HEIGHT_PX,
+    );
+  }, [showLightningLine, baseDate, rows, drag, timeline.start, dayWidth]);
 
   const headerTicks = useMemo(() => {
     const ticks: Array<{ iso: string; label: string; leftPx: number; widthPx: number }> = [];
@@ -164,24 +198,39 @@ export function WbsGantt({
     topClass: string,
     row?: WbsRowItem,
     isPlannedInteractive = false,
+    progressPct?: number | null,
   ) => {
     if (!startIso || !endIso) return null;
     const leftDays = diffDays(timeline.start, startIso);
     const spanDays = Math.max(1, diffDays(startIso, endIso) + 1);
     const left = leftDays * dayWidth;
     const width = Math.max(spanDays * dayWidth, 12);
+    const clampedProgress =
+      progressPct !== null && progressPct !== undefined
+        ? Math.max(0, Math.min(100, progressPct))
+        : null;
 
     return (
       <div
         style={{ left: `${left}px`, width: `${width}px` }}
-        title={`${startIso} 〜 ${endIso}`}
+        title={
+          clampedProgress !== null
+            ? `${startIso} 〜 ${endIso}（進捗 ${clampedProgress}%）`
+            : `${startIso} 〜 ${endIso}`
+        }
         onPointerDown={
           isPlannedInteractive && row ? (e) => startDrag(e, row, "move") : undefined
         }
-        className={`absolute ${topClass} h-4 rounded-sm ${colorClass} ${
+        className={`absolute ${topClass} h-4 overflow-hidden rounded-sm ${colorClass} ${
           isPlannedInteractive ? "cursor-grab active:cursor-grabbing group" : ""
         }`}
       >
+        {clampedProgress !== null && clampedProgress > 0 && (
+          <div
+            style={{ width: `${clampedProgress}%` }}
+            className="pointer-events-none absolute inset-y-0 left-0 bg-blue-700/45"
+          />
+        )}
         {isPlannedInteractive && row && (
           <>
             <div
@@ -203,7 +252,7 @@ export function WbsGantt({
   return (
     <div className="rounded-xl border border-slate-200 bg-white shadow-xs overflow-hidden">
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-slate-50 px-4 py-2.5">
-        <div className="flex items-center gap-4 text-xs text-slate-600">
+        <div className="flex flex-wrap items-center gap-4 text-xs text-slate-600">
           <span className="inline-flex items-center gap-1.5">
             <span className="h-3 w-3 rounded-xs bg-blue-500" />
             予算（予定）{hasInteractiveRows ? " ※ドラッグ/端リサイズ可" : ""}
@@ -212,23 +261,68 @@ export function WbsGantt({
             <span className="h-3 w-3 rounded-xs bg-emerald-500" />
             実績
           </span>
+          {showLightningLine && (
+            <span className="inline-flex items-center gap-1.5">
+              <span className="h-0.5 w-3.5 bg-red-500" />
+              イナズマ線（左:遅れ / 右:進み）
+            </span>
+          )}
           {hasReorderableRows && (
             <span className="text-slate-500">※項目行ドラッグ（または Alt+↑/↓）で並替可</span>
           )}
         </div>
-        <div className="inline-flex rounded-lg bg-slate-200/70 p-0.5 text-xs">
-          {(["day", "week", "month"] as WbsScale[]).map((s) => (
-            <button
-              key={s}
-              type="button"
-              onClick={() => onScaleChange(s)}
-              className={`rounded-md px-2.5 py-1 font-medium transition-colors ${
-                scale === s ? "bg-white text-blue-700 shadow-xs" : "text-slate-600 hover:text-slate-900"
-              }`}
-            >
-              {s === "day" ? "日" : s === "week" ? "週" : "月"}
-            </button>
-          ))}
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            aria-pressed={showLightningLine}
+            onClick={() => setShowLightningLine((prev) => !prev)}
+            className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600 ${
+              showLightningLine
+                ? "border-red-200 bg-red-50 text-red-700 hover:bg-red-100"
+                : "border-slate-300 bg-white text-slate-600 hover:bg-slate-100"
+            }`}
+          >
+            <Zap className="h-3.5 w-3.5" aria-hidden="true" />
+            イナズマ線 {showLightningLine ? "ON" : "OFF"}
+          </button>
+          {showLightningLine && (
+            <div className="inline-flex items-center gap-1.5 text-xs text-slate-600">
+              <label className="sr-only" htmlFor="wbs-lightning-base-date">
+                イナズマ線基準日
+              </label>
+              <input
+                id="wbs-lightning-base-date"
+                type="date"
+                aria-label="イナズマ線基準日"
+                value={baseDate}
+                onChange={(e) => {
+                  if (e.target.value) setBaseDate(e.target.value);
+                }}
+                className="rounded-lg border border-slate-300 bg-white px-2 py-1 text-xs text-slate-700 focus:border-blue-500 focus:outline-none"
+              />
+              <button
+                type="button"
+                onClick={() => setBaseDate(getTodayIsoDate())}
+                className="rounded-lg border border-slate-300 bg-white px-2 py-1 text-xs text-slate-600 hover:bg-slate-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600"
+              >
+                今日
+              </button>
+            </div>
+          )}
+          <div className="inline-flex rounded-lg bg-slate-200/70 p-0.5 text-xs">
+            {(["day", "week", "month"] as WbsScale[]).map((s) => (
+              <button
+                key={s}
+                type="button"
+                onClick={() => onScaleChange(s)}
+                className={`rounded-md px-2.5 py-1 font-medium transition-colors ${
+                  scale === s ? "bg-white text-blue-700 shadow-xs" : "text-slate-600 hover:text-slate-900"
+                }`}
+              >
+                {s === "day" ? "日" : s === "week" ? "週" : "月"}
+              </button>
+            ))}
+          </div>
         </div>
       </div>
 
@@ -361,10 +455,16 @@ export function WbsGantt({
                       )}
                     </div>
                     {(row.sublabel ||
+                      (row.progress !== null && row.progress !== undefined) ||
                       (row.attachmentCount ?? 0) > 0 ||
                       (row.commentCount ?? 0) > 0) && (
                       <div className="flex items-center gap-2 truncate text-xs text-slate-500">
                         {row.sublabel && <span className="truncate">{row.sublabel}</span>}
+                        {row.progress !== null && row.progress !== undefined && (
+                          <span className="shrink-0 font-medium tabular-nums text-blue-700">
+                            {row.progress}%
+                          </span>
+                        )}
                         {(row.attachmentCount ?? 0) > 0 && (
                           <span className="inline-flex shrink-0 items-center gap-0.5 text-[11px]">
                             <Paperclip className="h-3 w-3" aria-hidden="true" />
@@ -412,48 +512,116 @@ export function WbsGantt({
                     {tick.label}
                   </div>
                 ))}
+                {lightningData && (
+                  <div
+                    style={{ left: `${lightningData.baseX}px` }}
+                    title={`基準日: ${baseDate}`}
+                    className="pointer-events-none absolute inset-y-0 z-10 border-l-2 border-red-500"
+                  >
+                    <span className="absolute top-0.5 left-1 whitespace-nowrap rounded bg-red-600 px-1 py-0 text-[10px] font-semibold text-white">
+                      {baseDate.slice(5)}
+                    </span>
+                  </div>
+                )}
               </div>
 
-              {rows.map((row, idx) => {
-                const rowKey = getRowKey(row);
-                const rowInteractive = interactive && row.interactive !== false;
-                const rowReorderable = reorderable && row.reorderable !== false;
-                const isDraggingThis = drag?.rowKey === rowKey;
-                const pStart = isDraggingThis ? drag.previewStart : row.plannedStart;
-                const pEnd = isDraggingThis ? drag.previewEnd : row.plannedEnd;
-                const priorityBg = row.priority ? getPrioritySurfaceClass(row.priority) : "bg-white";
-                const isDropTarget =
-                  rowReorderable &&
-                  dragOverRowIdx === idx &&
-                  draggingRowIdx !== null &&
-                  draggingRowIdx !== idx;
-                const dropIndicatorClass = isDropTarget
-                  ? draggingRowIdx < idx
-                    ? "border-b-2 border-b-blue-500"
-                    : "border-t-2 border-t-blue-500"
-                  : "";
-                return (
-                  <div
-                    key={rowKey}
-                    className={`relative h-14 border-b border-slate-100 ${priorityBg} ${dropIndicatorClass} ${
-                      draggingRowIdx === idx ? "opacity-50" : ""
-                    }`}
+              <div className="relative">
+                {rows.map((row, idx) => {
+                  const rowKey = getRowKey(row);
+                  const rowInteractive = interactive && row.interactive !== false;
+                  const rowReorderable = reorderable && row.reorderable !== false;
+                  const isDraggingThis = drag?.rowKey === rowKey;
+                  const pStart = isDraggingThis ? drag.previewStart : row.plannedStart;
+                  const pEnd = isDraggingThis ? drag.previewEnd : row.plannedEnd;
+                  const priorityBg = row.priority ? getPrioritySurfaceClass(row.priority) : "bg-white";
+                  const isDropTarget =
+                    rowReorderable &&
+                    dragOverRowIdx === idx &&
+                    draggingRowIdx !== null &&
+                    draggingRowIdx !== idx;
+                  const dropIndicatorClass = isDropTarget
+                    ? draggingRowIdx < idx
+                      ? "border-b-2 border-b-blue-500"
+                      : "border-t-2 border-t-blue-500"
+                    : "";
+                  return (
+                    <div
+                      key={rowKey}
+                      className={`relative h-14 border-b border-slate-100 ${priorityBg} ${dropIndicatorClass} ${
+                        draggingRowIdx === idx ? "opacity-50" : ""
+                      }`}
+                    >
+                      {headerTicks.map((tick) => (
+                        <div
+                          key={tick.iso}
+                          style={{ left: `${tick.leftPx}px` }}
+                          className="pointer-events-none absolute inset-y-0 border-l border-slate-100"
+                        />
+                      ))}
+                      {renderBar(
+                        pStart,
+                        pEnd,
+                        "bg-blue-500/90 shadow-xs",
+                        "top-2",
+                        row,
+                        rowInteractive,
+                        row.progress,
+                      )}
+                      {renderBar(row.actualStart, row.actualEnd, "bg-emerald-500/90", "top-7")}
+                      {!pStart && !row.actualStart && (
+                        <span className="absolute left-3 top-4 text-xs text-slate-300">期間未設定</span>
+                      )}
+                    </div>
+                  );
+                })}
+
+                {lightningData && (
+                  <svg
+                    width={totalWidth}
+                    height={lightningData.totalHeight}
+                    aria-label="イナズマ線"
+                    data-testid="wbs-lightning-line"
+                    className="pointer-events-none absolute inset-0 z-10 overflow-visible"
                   >
-                    {headerTicks.map((tick) => (
-                      <div
-                        key={tick.iso}
-                        style={{ left: `${tick.leftPx}px` }}
-                        className="pointer-events-none absolute inset-y-0 border-l border-slate-100"
-                      />
-                    ))}
-                    {renderBar(pStart, pEnd, "bg-blue-500/90 shadow-xs", "top-2", row, rowInteractive)}
-                    {renderBar(row.actualStart, row.actualEnd, "bg-emerald-500/90", "top-7")}
-                    {!pStart && !row.actualStart && (
-                      <span className="absolute left-3 top-4 text-xs text-slate-300">期間未設定</span>
-                    )}
-                  </div>
-                );
-              })}
+                    <line
+                      x1={lightningData.baseX}
+                      y1={0}
+                      x2={lightningData.baseX}
+                      y2={lightningData.totalHeight}
+                      stroke="#fca5a5"
+                      strokeWidth={1.5}
+                      strokeDasharray="4 4"
+                    />
+                    <polyline
+                      points={lightningData.polylinePoints}
+                      fill="none"
+                      stroke="#ef4444"
+                      strokeWidth={2}
+                      strokeLinejoin="round"
+                      strokeLinecap="round"
+                    />
+                    {lightningData.points.map((pt, idx) => {
+                      const fill =
+                        pt.status === "behind"
+                          ? "#dc2626"
+                          : pt.status === "ahead"
+                            ? "#059669"
+                            : "#ef4444";
+                      return (
+                        <circle
+                          key={idx}
+                          cx={pt.x}
+                          cy={pt.y}
+                          r={3.5}
+                          fill={fill}
+                          stroke="#ffffff"
+                          strokeWidth={1.5}
+                        />
+                      );
+                    })}
+                  </svg>
+                )}
+              </div>
             </div>
           </div>
         </div>

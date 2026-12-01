@@ -200,3 +200,55 @@ def test_work_item_priority_and_reorder(client: TestClient) -> None:
         json={"work_item_ids": []},
     )
     assert r_not_found.status_code == 404
+
+
+def test_work_item_progress_crud_and_validation(client: TestClient) -> None:
+    task = client.post("/api/v1/tasks", json={"title": "Progress Task"}).json()
+
+    # Default progress is 0
+    r_default = client.post(
+        f"/api/v1/tasks/{task['id']}/work-items",
+        json={"title": "Default Progress"},
+    )
+    assert r_default.status_code == 201
+    assert r_default.json()["progress"] == 0
+
+    # Explicit progress on create
+    r_custom = client.post(
+        f"/api/v1/tasks/{task['id']}/work-items",
+        json={"title": "Half Done", "progress": 50},
+    )
+    assert r_custom.status_code == 201
+    item_id = r_custom.json()["id"]
+    assert r_custom.json()["progress"] == 50
+
+    # Update progress
+    r_upd = client.patch(f"/api/v1/work-items/{item_id}", json={"progress": 85})
+    assert r_upd.status_code == 200
+    assert r_upd.json()["progress"] == 85
+
+    # Setting actual_end_date automatically updates progress to 100%
+    r_done = client.patch(
+        f"/api/v1/work-items/{item_id}",
+        json={"actual_end_date": "2026-06-15", "progress": 85},
+    )
+    assert r_done.status_code == 200
+    assert r_done.json()["progress"] == 100
+
+    # Creating with actual_end_date also sets progress to 100%
+    r_created_done = client.post(
+        f"/api/v1/tasks/{task['id']}/work-items",
+        json={"title": "Already Done", "actual_end_date": "2026-06-15", "progress": 30},
+    )
+    assert r_created_done.status_code == 201
+    assert r_created_done.json()["progress"] == 100
+
+    # Out-of-range progress rejected (422)
+    r_neg = client.post(
+        f"/api/v1/tasks/{task['id']}/work-items",
+        json={"title": "Negative", "progress": -1},
+    )
+    assert r_neg.status_code == 422
+
+    r_over = client.patch(f"/api/v1/work-items/{item_id}", json={"progress": 101})
+    assert r_over.status_code == 422

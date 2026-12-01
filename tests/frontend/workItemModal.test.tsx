@@ -1,0 +1,93 @@
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { api } from "../../src/frontend/src/api/client";
+import { WorkItemModal } from "../../src/frontend/src/components/WorkItemModal";
+import type { WorkItemDetail } from "../../src/frontend/src/types/api";
+
+(globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT =
+  true;
+
+describe("WorkItemModal progress auto-completion", () => {
+  let container: HTMLDivElement;
+  let root: Root;
+
+  const baseItem: WorkItemDetail = {
+    id: 10,
+    task_id: 1,
+    title: "API 実装",
+    description: "",
+    priority: "normal",
+    planned_start_date: "2026-06-01",
+    planned_end_date: "2026-06-10",
+    actual_start_date: "2026-06-01",
+    actual_end_date: null,
+    progress: 40,
+    sort_order: 0,
+    attachment_count: 0,
+    comment_count: 0,
+    created_at: "2026-06-01T00:00:00Z",
+    updated_at: "2026-06-01T00:00:00Z",
+    attachments: [],
+    comments: [],
+  };
+
+  beforeEach(() => {
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+    vi.spyOn(api, "listFiles").mockResolvedValue([]);
+  });
+
+  afterEach(() => {
+    act(() => {
+      root.unmount();
+    });
+    container.remove();
+    vi.restoreAllMocks();
+  });
+
+  it("sets progress to 100% when saving with actual_end_date filled", async () => {
+    const updateSpy = vi
+      .spyOn(api, "updateWorkItem")
+      .mockResolvedValue({ ...baseItem, actual_end_date: "2026-06-08", progress: 100 });
+    const onUpdated = vi.fn().mockResolvedValue(undefined);
+
+    await act(async () => {
+      root.render(
+        <WorkItemModal item={baseItem} onClose={vi.fn()} onUpdated={onUpdated} />,
+      );
+      await Promise.resolve();
+    });
+
+    const dateInputs = container.querySelectorAll<HTMLInputElement>('input[type="date"]');
+    // 4th date input is 実績終了日
+    const actualEndInput = dateInputs[3];
+    expect(actualEndInput).toBeDefined();
+
+    act(() => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+      setter?.call(actualEndInput, "2026-06-08");
+      actualEndInput.dispatchEvent(new Event("input", { bubbles: true }));
+      actualEndInput.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+
+    const form = container.querySelector("form");
+    expect(form).not.toBeNull();
+
+    await act(async () => {
+      form!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+      await Promise.resolve();
+    });
+
+    expect(updateSpy).toHaveBeenCalledWith(
+      10,
+      expect.objectContaining({
+        actual_end_date: "2026-06-08",
+        progress: 100,
+      }),
+    );
+    const progressInput = container.querySelector<HTMLInputElement>("#work-item-progress-input");
+    expect(progressInput?.value).toBe("100");
+  });
+});

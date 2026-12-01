@@ -386,8 +386,11 @@ flowchart TD
 - SQLite の再帰 CTE（`WITH RECURSIVE`）を用い、子タスクが存在する場合は子孫タスク配下の作業項目も含めて 1 クエリで集計する（N+1 回避）。
   - 予定期間: `MIN(planned_start_date)` 〜 `MAX(planned_end_date)`
   - 実績期間: `MIN(actual_start_date)` 〜 `MAX(actual_end_date)`
+  - 進捗率（`progress`）: 配下作業項目の予定日数（未設定時はウェイト 1）による加重平均（0〜100%、作業項目 0 件時は `null`）
   - 子タスクに「完了」など進行中以外のステータスが混在する場合でも、親タスク全体の計画・実績期間（特に完了済み子タスクの実績）を正確に可視化するため、集計自体は全配下タスクの作業項目を対象とする。
 - タスク詳細画面での予算バー操作（ドラッグ移動・左右リサイズ）は、`PATCH /api/v1/work-items/{id}/schedule` で `planned_start_date` / `planned_end_date` を更新し、画面側は楽観的更新＋失敗時ロールバックを行う。
+- **イナズマ線（進捗線）**: `WbsGantt.tsx` 上で `computeLightningLine()`（`src/frontend/src/utils/wbs.ts`）により基準日（デフォルト＝今日、変更可）と各行の予定バー上の進捗位置を結ぶ SVG オーバーレイを描画する（表示 ON/OFF トグル付き）。過去の完了済み（100%）および未来の未着手（0%）は基準日ライン上を通過する。
+- バックアップフォーマット（`transfer_service.py`）は `format_version = "1.8"` で `work_items.progress` を出力し、旧バージョン（`1.0`〜`1.7`）インポート時は `0` にフォールバックする。
 
 ### 7.2 循環参照防止アルゴリズム
 - タスクの `parent_id` 更新時、`task_service.py` にて以下を検証する：
