@@ -1,8 +1,12 @@
 import { describe, expect, it } from "vitest";
 import {
+  DEFAULT_WBS_LABEL_WIDTH,
+  MAX_WBS_LABEL_WIDTH,
+  MIN_WBS_LABEL_WIDTH,
   addDays,
   applyBarDragDelta,
   buildTaskTree,
+  clampWbsLabelWidth,
   computeLightningLine,
   computeTimelineRange,
   diffDays,
@@ -108,5 +112,13 @@ describe("WBS utilities", () => {
     ]);
     expect(result.polylinePoints.startsWith("50,0 ")).toBe(true);
     expect(result.polylinePoints.endsWith(` 50,${7 * 56}`)).toBe(true);
+  });
+
+  it("clamps WBS label column width between min and max bounds", () => {
+    expect(clampWbsLabelWidth(50)).toBe(MIN_WBS_LABEL_WIDTH);
+    expect(clampWbsLabelWidth(1200)).toBe(MAX_WBS_LABEL_WIDTH);
+    expect(clampWbsLabelWidth(340.6)).toBe(341);
+    expect(DEFAULT_WBS_LABEL_WIDTH).toBeGreaterThanOrEqual(MIN_WBS_LABEL_WIDTH);
+    expect(DEFAULT_WBS_LABEL_WIDTH).toBeLessThanOrEqual(MAX_WBS_LABEL_WIDTH);
   });
 });

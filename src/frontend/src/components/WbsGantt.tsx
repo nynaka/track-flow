@@ -1,10 +1,14 @@
 import { GripVertical, MessageSquare, Paperclip, Trash2, Zap } from "lucide-react";
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { Priority, TaskStatus } from "../types/api";
 import { getPrioritySurfaceClass } from "../utils/priority";
 import {
+  DEFAULT_WBS_LABEL_WIDTH,
+  MAX_WBS_LABEL_WIDTH,
+  MIN_WBS_LABEL_WIDTH,
   addDays,
   applyBarDragDelta,
+  clampWbsLabelWidth,
   computeLightningLine,
   computeTimelineRange,
   diffDays,
@@ -17,6 +21,18 @@ import { PriorityBadge } from "./PriorityBadge";
 import { TaskStatusBadge } from "./TaskStatusBadge";
 
 const WBS_ROW_HEIGHT_PX = 56;
+const WBS_LABEL_WIDTH_STORAGE_KEY = "track_flow_wbs_label_width";
+
+function loadInitialLabelWidth(): number {
+  try {
+    const raw = window.localStorage.getItem(WBS_LABEL_WIDTH_STORAGE_KEY);
+    if (!raw) return DEFAULT_WBS_LABEL_WIDTH;
+    const parsed = Number(raw);
+    return Number.isFinite(parsed) ? clampWbsLabelWidth(parsed) : DEFAULT_WBS_LABEL_WIDTH;
+  } catch {
+    return DEFAULT_WBS_LABEL_WIDTH;
+  }
+}
 
 export interface WbsRowItem {
   id: number;
@@ -84,9 +100,53 @@ export function WbsGantt({
   const [dragOverRowIdx, setDragOverRowIdx] = useState<number | null>(null);
   const [showLightningLine, setShowLightningLine] = useState<boolean>(defaultShowLightningLine);
   const [baseDate, setBaseDate] = useState<string>(() => defaultBaseDate ?? getTodayIsoDate());
+  const [labelWidth, setLabelWidth] = useState<number>(loadInitialLabelWidth);
+  const [isResizingLabel, setIsResizingLabel] = useState<boolean>(false);
+  const labelResizeCleanupRef = useRef<(() => void) | null>(null);
   const reorderable = Boolean(onRowReorder);
   const hasInteractiveRows = interactive && rows.some((r) => r.interactive !== false);
   const hasReorderableRows = reorderable && rows.some((r) => r.reorderable !== false);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(WBS_LABEL_WIDTH_STORAGE_KEY, String(labelWidth));
+    } catch {
+      // ignore storage failure
+    }
+  }, [labelWidth]);
+
+  useEffect(() => {
+    return () => {
+      labelResizeCleanupRef.current?.();
+    };
+  }, []);
+
+  const handleStartLabelResize = (e: React.MouseEvent) => {
+    e.preventDefault();
+    labelResizeCleanupRef.current?.();
+    const originX = e.clientX;
+    const originWidth = labelWidth;
+    setIsResizingLabel(true);
+
+    const handleMouseMove = (ev: MouseEvent) => {
+      setLabelWidth(clampWbsLabelWidth(originWidth + (ev.clientX - originX)));
+    };
+
+    const cleanup = () => {
+      window.removeEventListener("mousemove", handleMouseMove);
+      window.removeEventListener("mouseup", handleMouseUp);
+      labelResizeCleanupRef.current = null;
+    };
+
+    const handleMouseUp = () => {
+      cleanup();
+      setIsResizingLabel(false);
+    };
+
+    labelResizeCleanupRef.current = cleanup;
+    window.addEventListener("mousemove", handleMouseMove);
+    window.addEventListener("mouseup", handleMouseUp);
+  };
 
   const timeline = useMemo(() => {
     const ranges: Array<{ start: string | null; end: string | null }> = [];
@@ -250,7 +310,11 @@ export function WbsGantt({
   };
 
   return (
-    <div className="rounded-xl border border-slate-200 bg-white shadow-xs overflow-hidden">
+    <div
+      className={`rounded-xl border border-slate-200 bg-white shadow-xs overflow-hidden ${
+        isResizingLabel ? "select-none cursor-col-resize" : ""
+      }`}
+    >
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-slate-50 px-4 py-2.5">
         <div className="flex flex-wrap items-center gap-4 text-xs text-slate-600">
           <span className="inline-flex items-center gap-1.5">
@@ -330,7 +394,7 @@ export function WbsGantt({
         <div className="p-8 text-center text-sm text-slate-400">表示する WBS データがありません。</div>
       ) : (
         <div className="flex overflow-x-auto">
-          <div className="w-64 shrink-0 border-r border-slate-200 bg-white">
+          <div style={{ width: `${labelWidth}px` }} className="shrink-0 bg-white">
             <div className="h-9 border-b border-slate-200 bg-slate-50 px-3 flex items-center text-xs font-semibold text-slate-600">
               項目名
             </div>
@@ -439,26 +503,34 @@ export function WbsGantt({
                       aria-hidden="true"
                     />
                   )}
-                  <div className="min-w-0 flex-1 flex flex-col justify-center">
-                    <div className="flex items-center gap-1.5 min-w-0">
-                      <span className="truncate text-sm font-medium text-slate-800">{row.label}</span>
-                      {row.badgeLabel && (
-                        <span className="shrink-0 rounded-full border border-indigo-200 bg-indigo-50 px-1.5 py-0 text-[10px] font-medium text-indigo-700">
-                          {row.badgeLabel}
-                        </span>
-                      )}
-                      {row.status && (
-                        <TaskStatusBadge status={row.status} className="shrink-0 text-[10px] px-1.5 py-0" />
-                      )}
-                      {row.priority && (
-                        <PriorityBadge priority={row.priority} className="shrink-0 text-[10px] px-1.5 py-0" />
-                      )}
+                  <div className="min-w-0 flex-1 flex flex-col justify-center gap-0.5">
+                    <div className="flex items-center min-w-0">
+                      <span
+                        title={row.label}
+                        className="truncate text-sm font-medium text-slate-800"
+                      >
+                        {row.label}
+                      </span>
                     </div>
-                    {(row.sublabel ||
+                    {(row.badgeLabel ||
+                      row.status ||
+                      row.priority ||
+                      row.sublabel ||
                       (row.progress !== null && row.progress !== undefined) ||
                       (row.attachmentCount ?? 0) > 0 ||
                       (row.commentCount ?? 0) > 0) && (
-                      <div className="flex items-center gap-2 truncate text-xs text-slate-500">
+                      <div className="flex items-center gap-1.5 min-w-0 overflow-hidden text-xs text-slate-500">
+                        {row.badgeLabel && (
+                          <span className="shrink-0 rounded-full border border-indigo-200 bg-indigo-50 px-1.5 py-0 text-[10px] font-medium text-indigo-700">
+                            {row.badgeLabel}
+                          </span>
+                        )}
+                        {row.status && (
+                          <TaskStatusBadge status={row.status} className="shrink-0 text-[10px] px-1.5 py-0" />
+                        )}
+                        {row.priority && (
+                          <PriorityBadge priority={row.priority} className="shrink-0 text-[10px] px-1.5 py-0" />
+                        )}
                         {row.sublabel && <span className="truncate">{row.sublabel}</span>}
                         {row.progress !== null && row.progress !== undefined && (
                           <span className="shrink-0 font-medium tabular-nums text-blue-700">
@@ -499,6 +571,29 @@ export function WbsGantt({
               );
             })}
           </div>
+
+          <div
+            role="separator"
+            aria-orientation="vertical"
+            aria-label="項目名列の幅をリサイズ"
+            aria-valuemin={MIN_WBS_LABEL_WIDTH}
+            aria-valuemax={MAX_WBS_LABEL_WIDTH}
+            aria-valuenow={labelWidth}
+            tabIndex={0}
+            onMouseDown={handleStartLabelResize}
+            onDoubleClick={() => setLabelWidth(DEFAULT_WBS_LABEL_WIDTH)}
+            onKeyDown={(e) => {
+              if (e.key === "ArrowLeft") {
+                e.preventDefault();
+                setLabelWidth((w) => clampWbsLabelWidth(w - 20));
+              } else if (e.key === "ArrowRight") {
+                e.preventDefault();
+                setLabelWidth((w) => clampWbsLabelWidth(w + 20));
+              }
+            }}
+            title="ドラッグして項目名列の幅を調整（ダブルクリックでリセット）"
+            className="w-1.5 shrink-0 cursor-col-resize bg-slate-200 transition-colors hover:bg-blue-400 focus-visible:bg-blue-500 focus-visible:outline-none"
+          />
 
           <div className="relative flex-1 overflow-x-auto">
             <div style={{ width: `${totalWidth}px` }}>

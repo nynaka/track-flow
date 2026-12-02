@@ -1,7 +1,19 @@
 const MS_PER_DAY = 86_400_000;
 
+export const MIN_WBS_LABEL_WIDTH = 180;
+export const MAX_WBS_LABEL_WIDTH = 560;
+export const DEFAULT_WBS_LABEL_WIDTH = 280;
+
 export type WbsScale = "day" | "week" | "month";
 export type BarDragMode = "move" | "resize-left" | "resize-right";
+
+export function clampWbsLabelWidth(
+  width: number,
+  min = MIN_WBS_LABEL_WIDTH,
+  max = MAX_WBS_LABEL_WIDTH,
+): number {
+  return Math.min(max, Math.max(min, Math.round(width)));
+}
 
 export function parseIsoDate(iso: string): Date {
   const [y, m, d] = iso.split("-").map(Number);
