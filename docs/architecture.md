@@ -578,8 +578,8 @@ flowchart TD
 | :--- | :--- | :--- |
 | `src/frontend/src/types/api.ts` | 修正 | `NoteFolder`, `NoteSummary`, `NoteDetail`, `NoteTreeResponse` 型を追加し、`ExportCounts` に `note_folders`, `notes` を追加。 |
 | `src/frontend/src/api/client.ts` | 修正 | `getNoteTree`, `createNoteFolder`, `updateNoteFolder`, `deleteNoteFolder`, `createNote`, `getNote`, `updateNote`, `deleteNote`, `getNoteDownloadUrl` を追加。 |
-| `src/frontend/src/utils/noteTree.ts` | 新規 | 純粋関数群を実装：<br>・`buildNoteTree(folders, notes)`: `/` ルートを持たない多階層ツリー構築（フォルダ優先・名前順）<br>・`countFolderDescendants(folderId, folders, notes)`: フォルダ削除確認用の子孫フォルダ数・ノート数集計<br>・`clampSidebarWidth(width, min, max)`: ペイン幅クランプ<br>・`filterNoteTree(folders, notes, keyword)`: キーワード一致ノートおよびその祖先フォルダの抽出 |
-| `src/frontend/src/pages/NotesPage.tsx` | 新規 | 2 ペイン＋ドラッグリサイズ境界のノート画面を実装。左ペイン（ルート直下作成ボタン・検索・階層ツリー・フォルダ作成/リネーム/削除・ノート選択）、右ペイン（閲覧モード：HTML/Mermaid 表示＋編集/ダウンロード/削除ボタン、編集モード：表題・フォルダ選択・`MarkdownEditor`）。 |
+| `src/frontend/src/utils/noteTree.ts` | 新規 | 純粋関数群を実装：<br>・`buildNoteTree(folders, notes)`: `/` ルートを持たない多階層ツリー構築（フォルダ優先・名前順）<br>・`collectFolderDescendantIds(folderId, folders)`: 自身と全子孫フォルダ ID 集合の抽出<br>・`canDropOnFolder(item, targetFolderId, folders, notes)`: ドラッグ＆ドロップ移動可否判定（循環参照・同一親への無効ドロップ防止）<br>・`countFolderDescendants(folderId, folders, notes)`: フォルダ削除確認用の子孫フォルダ数・ノート数集計<br>・`clampSidebarWidth(width, min, max)`: ペイン幅クランプ<br>・`filterNoteTree(folders, notes, keyword)`: キーワード一致ノートおよびその祖先フォルダの抽出 |
+| `src/frontend/src/pages/NotesPage.tsx` | 新規 | 2 ペイン＋ドラッグリサイズ境界のノート画面を実装。左ペイン（ルート直下作成ボタン・検索・階層ツリー・ドラッグ＆ドロップによるフォルダ／ノート移動とルート直下ドロップゾーン・フォルダ作成/編集（名前・親フォルダ）/削除・ノート選択）、右ペイン（閲覧モード：HTML/Mermaid 表示＋編集/ダウンロード/削除ボタン、編集モード：表題・フォルダ選択・`MarkdownEditor`）。 |
 | `src/frontend/src/components/Layout.tsx` / `src/frontend/src/App.tsx` | 修正 | ナビゲーションに「ノート」（`/notes`、`FileText` または `NotebookPen` アイコン）と `<Route path="/notes" element={<NotesPage />} />` を追加。 |
 
 #### 4. テストファイル（TDD）
@@ -588,7 +588,8 @@ flowchart TD
 | :--- | :--- | :--- |
 | `tests/backend/test_notes.py` | 新規 | ルート直下・ネストフォルダ作成、フォルダリネーム・移動・循環参照拒否（`400`）、フォルダ削除による子孫フォルダ＆ノートの再帰的 CASCADE 削除、ノート CRUD、Mermaid 含む Markdown 保存・取得、`.md` ダウンロードの `Content-Type` / `Content-Disposition`・ファイル名サニタイズ。 |
 | `tests/backend/test_transfer.py` | 修正 | `note_folders`・`notes` を含む `format_version: "1.2"` の ZIP/JSON ラウンドトリップ（`merge` / `replace`）、旧 `"1.0"` / `"1.1"` の後方互換インポート。 |
-| `tests/frontend/noteTree.test.ts` | 新規 | ルート非表示でのツリー構築（フォルダとノート混在・ソート順）、子孫フォルダ・ノート件数集計、検索フィルタ時の祖先展開保持、ペイン幅クランプ境界値。 |
+| `tests/frontend/noteTree.test.ts` | 新規 | ルート非表示でのツリー構築（フォルダとノート混在・ソート順）、子孫フォルダ・ノート件数集計、ドラッグ＆ドロップ移動可否判定（循環参照防止含む）、検索フィルタ時の祖先展開保持、ペイン幅クランプ境界値。 |
+| `tests/frontend/notesDragDrop.test.tsx` | 新規 | ノート画面でのフォルダ／ノートのドラッグ＆ドロップ移動（別フォルダ・ルート直下）、子孫フォルダへの循環ドロップ防止、API 失敗時ロールバック、フォルダ編集モーダルによる親フォルダ変更。 |
 
 ### 9.4 実装ステップ（TDD）
 

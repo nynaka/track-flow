@@ -15,6 +15,10 @@ export interface NoteTreeRoot {
   notes: NoteSummary[];
 }
 
+export type NoteTreeDragItem =
+  | { kind: "folder"; id: number }
+  | { kind: "note"; id: number };
+
 export function clampSidebarWidth(
   width: number,
   min = MIN_SIDEBAR_WIDTH,
@@ -76,11 +80,10 @@ export function buildNoteTree(
   };
 }
 
-export function countFolderDescendants(
+export function collectFolderDescendantIds(
   folderId: number,
   folders: readonly NoteFolder[],
-  notes: readonly NoteSummary[],
-): { folderCount: number; noteCount: number } {
+): Set<number> {
   const targetIds = new Set<number>([folderId]);
   let added = true;
   while (added) {
@@ -92,6 +95,41 @@ export function countFolderDescendants(
       }
     }
   }
+  return targetIds;
+}
+
+export function canDropOnFolder(
+  item: NoteTreeDragItem,
+  targetFolderId: number | null,
+  folders: readonly NoteFolder[],
+  notes: readonly NoteSummary[],
+): boolean {
+  if (targetFolderId !== null && !folders.some((f) => f.id === targetFolderId)) {
+    return false;
+  }
+
+  if (item.kind === "note") {
+    const note = notes.find((n) => n.id === item.id);
+    if (!note) return false;
+    return note.folder_id !== targetFolderId;
+  }
+
+  const folder = folders.find((f) => f.id === item.id);
+  if (!folder) return false;
+  if (folder.parent_id === targetFolderId) return false;
+  if (targetFolderId !== null) {
+    const forbiddenIds = collectFolderDescendantIds(folder.id, folders);
+    if (forbiddenIds.has(targetFolderId)) return false;
+  }
+  return true;
+}
+
+export function countFolderDescendants(
+  folderId: number,
+  folders: readonly NoteFolder[],
+  notes: readonly NoteSummary[],
+): { folderCount: number; noteCount: number } {
+  const targetIds = collectFolderDescendantIds(folderId, folders);
   const folderCount = targetIds.size - 1;
   const noteCount = notes.filter((n) => n.folder_id !== null && targetIds.has(n.folder_id)).length;
   return { folderCount, noteCount };

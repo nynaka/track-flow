@@ -7,6 +7,7 @@ import {
   Folder,
   FolderOpen,
   FolderPlus,
+  GripVertical,
   Pencil,
   Save,
   Search,
@@ -24,13 +25,36 @@ import {
   MAX_SIDEBAR_WIDTH,
   MIN_SIDEBAR_WIDTH,
   type NoteFolderTreeNode,
+  type NoteTreeDragItem,
   buildNoteTree,
+  canDropOnFolder,
   clampSidebarWidth,
+  collectFolderDescendantIds,
   countFolderDescendants,
   filterNoteTree,
 } from "../utils/noteTree";
 
 const SIDEBAR_WIDTH_STORAGE_KEY = "track_flow_notes_sidebar_width";
+const DND_MIME_TYPE = "application/x-trackflow-note-item";
+
+function parseDragItem(dataTransfer: DataTransfer | null): NoteTreeDragItem | null {
+  if (!dataTransfer) return null;
+  const raw = dataTransfer.getData(DND_MIME_TYPE);
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw) as Partial<NoteTreeDragItem>;
+    if (
+      (parsed.kind === "folder" || parsed.kind === "note") &&
+      typeof parsed.id === "number" &&
+      Number.isInteger(parsed.id)
+    ) {
+      return { kind: parsed.kind, id: parsed.id };
+    }
+  } catch {
+    // ignore invalid payload
+  }
+  return null;
+}
 
 function loadInitialSidebarWidth(): number {
   try {
@@ -62,13 +86,23 @@ export function NotesPage() {
   const [draftFolderId, setDraftFolderId] = useState<string>("");
   const [saving, setSaving] = useState(false);
 
-  // Folder modal (create or rename)
+  // Folder modal (create or edit name & parent)
   const [folderModal, setFolderModal] = useState<
     | { kind: "create"; parentId: number | null; parentName: string | null }
-    | { kind: "rename"; folder: NoteFolder }
+    | { kind: "edit"; folder: NoteFolder }
     | null
   >(null);
   const [folderNameInput, setFolderNameInput] = useState("");
+  const [folderParentInput, setFolderParentInput] = useState<string>("");
+
+  // Drag & Drop state for moving folders and notes
+  const [draggingItem, setDraggingItem] = useState<NoteTreeDragItem | null>(null);
+  const draggingItemRef = useRef<NoteTreeDragItem | null>(null);
+  const [dropTarget, setDropTarget] = useState<
+    { kind: "folder"; id: number } | { kind: "root" } | null
+  >(null);
+  const [moving, setMoving] = useState(false);
+  const [statusMessage, setStatusMessage] = useState<string | null>(null);
 
   // Resizable split pane state
   const [sidebarWidth, setSidebarWidth] = useState<number>(loadInitialSidebarWidth);
@@ -178,6 +212,12 @@ export function NotesPage() {
     return out;
   }, [folders]);
 
+  const editableParentOptions = useMemo(() => {
+    if (!folderModal || folderModal.kind !== "edit") return folderOptions;
+    const forbiddenIds = collectFolderDescendantIds(folderModal.folder.id, folders);
+    return folderOptions.filter((opt) => !forbiddenIds.has(opt.id));
+  }, [folderModal, folderOptions, folders]);
+
   const toggleCollapse = (folderId: number) => {
     setCollapsed((prev) => {
       const next = new Set(prev);
@@ -264,18 +304,21 @@ export function NotesPage() {
 
   const openCreateFolderModal = (parentId: number | null, parentName: string | null) => {
     setFolderNameInput("");
+    setFolderParentInput(parentId !== null ? String(parentId) : "");
     setFolderModal({ kind: "create", parentId, parentName });
   };
 
-  const openRenameFolderModal = (folder: NoteFolder) => {
+  const openEditFolderModal = (folder: NoteFolder) => {
     setFolderNameInput(folder.name);
-    setFolderModal({ kind: "rename", folder });
+    setFolderParentInput(folder.parent_id !== null ? String(folder.parent_id) : "");
+    setFolderModal({ kind: "edit", folder });
   };
 
   const handleSubmitFolderModal = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!folderModal || !folderNameInput.trim()) return;
     setError(null);
+    setStatusMessage(null);
     try {
       if (folderModal.kind === "create") {
         await api.createNoteFolder({
@@ -290,18 +333,197 @@ export function NotesPage() {
           });
         }
       } else {
+        const nextParentId = folderParentInput ? Number(folderParentInput) : null;
         await api.updateNoteFolder(folderModal.folder.id, {
           name: folderNameInput.trim(),
+          parent_id: nextParentId,
         });
+        if (nextParentId !== null) {
+          setCollapsed((prev) => {
+            const next = new Set(prev);
+            next.delete(nextParentId);
+            return next;
+          });
+        }
       }
       setFolderModal(null);
       setFolderNameInput("");
+      setFolderParentInput("");
       await loadTree();
-      if (selectedNoteId !== null) {
-        await loadNote(selectedNoteId);
+      if (selectedNoteId !== null && mode === "view") {
+        const detail = await api.getNote(selectedNoteId);
+        setSelectedNote(detail);
       }
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "フォルダの保存に失敗しました。");
+    }
+  };
+
+  const handleMoveItem = useCallback(
+    async (item: NoteTreeDragItem, targetFolderId: number | null) => {
+      if (moving) return;
+      if (!canDropOnFolder(item, targetFolderId, folders, notes)) return;
+
+      const prevFolders = folders;
+      const prevNotes = notes;
+      const targetFolderName =
+        targetFolderId !== null
+          ? (folders.find((f) => f.id === targetFolderId)?.name ?? "フォルダ")
+          : null;
+      const itemLabel =
+        item.kind === "folder"
+          ? (folders.find((f) => f.id === item.id)?.name ?? "フォルダ")
+          : (notes.find((n) => n.id === item.id)?.title ?? "ノート");
+
+      setMoving(true);
+      setError(null);
+      setStatusMessage(null);
+
+      // Optimistic UI update
+      if (item.kind === "folder") {
+        setFolders((curr) =>
+          curr.map((f) => (f.id === item.id ? { ...f, parent_id: targetFolderId } : f)),
+        );
+      } else {
+        setNotes((curr) =>
+          curr.map((n) => (n.id === item.id ? { ...n, folder_id: targetFolderId } : n)),
+        );
+      }
+      if (targetFolderId !== null) {
+        setCollapsed((prev) => {
+          const next = new Set(prev);
+          next.delete(targetFolderId);
+          return next;
+        });
+      }
+
+      try {
+        if (item.kind === "folder") {
+          await api.updateNoteFolder(item.id, { parent_id: targetFolderId });
+        } else {
+          await api.updateNote(item.id, { folder_id: targetFolderId });
+        }
+        await loadTree();
+        if (selectedNoteId !== null) {
+          if (mode === "view") {
+            try {
+              const detail = await api.getNote(selectedNoteId);
+              setSelectedNote(detail);
+            } catch {
+              // ignore if note is no longer available
+            }
+          } else if (mode === "edit" && item.kind === "note" && item.id === selectedNoteId) {
+            setDraftFolderId(targetFolderId !== null ? String(targetFolderId) : "");
+          }
+        }
+        setStatusMessage(
+          targetFolderName !== null
+            ? `「${itemLabel}」を「${targetFolderName}」へ移動しました。`
+            : `「${itemLabel}」をトップ直下へ移動しました。`,
+        );
+      } catch (err) {
+        setFolders(prevFolders);
+        setNotes(prevNotes);
+        setError(err instanceof ApiError ? err.message : "移動に失敗しました。");
+      } finally {
+        setMoving(false);
+      }
+    },
+    [folders, loadTree, mode, moving, notes, selectedNoteId],
+  );
+
+  const handleDragStartItem = (e: React.DragEvent, item: NoteTreeDragItem) => {
+    if (moving) {
+      e.preventDefault();
+      return;
+    }
+    e.stopPropagation();
+    draggingItemRef.current = item;
+    setDraggingItem(item);
+    setDropTarget(null);
+    e.dataTransfer.effectAllowed = "move";
+    e.dataTransfer.setData(DND_MIME_TYPE, JSON.stringify(item));
+    e.dataTransfer.setData("text/plain", `${item.kind}:${item.id}`);
+  };
+
+  const handleDragEndItem = () => {
+    draggingItemRef.current = null;
+    setDraggingItem(null);
+    setDropTarget(null);
+  };
+
+  const getActiveDragItem = (e: React.DragEvent): NoteTreeDragItem | null => {
+    return draggingItemRef.current ?? parseDragItem(e.dataTransfer);
+  };
+
+  const handleFolderDragOver = (e: React.DragEvent, folderId: number) => {
+    const active = getActiveDragItem(e);
+    if (!active) return;
+    e.stopPropagation();
+    if (!canDropOnFolder(active, folderId, folders, notes)) {
+      if (dropTarget?.kind === "folder" && dropTarget.id === folderId) {
+        setDropTarget(null);
+      }
+      return;
+    }
+    e.preventDefault();
+    e.dataTransfer.dropEffect = "move";
+    if (dropTarget?.kind !== "folder" || dropTarget.id !== folderId) {
+      setDropTarget({ kind: "folder", id: folderId });
+    }
+  };
+
+  const handleFolderDragLeave = (e: React.DragEvent, folderId: number) => {
+    if (e.currentTarget.contains(e.relatedTarget as Node | null)) return;
+    if (dropTarget?.kind === "folder" && dropTarget.id === folderId) {
+      setDropTarget(null);
+    }
+  };
+
+  const handleFolderDrop = (e: React.DragEvent, folderId: number) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const active = getActiveDragItem(e);
+    draggingItemRef.current = null;
+    setDraggingItem(null);
+    setDropTarget(null);
+    if (active) {
+      void handleMoveItem(active, folderId);
+    }
+  };
+
+  const handleRootDragOver = (e: React.DragEvent) => {
+    const active = getActiveDragItem(e);
+    if (!active) return;
+    if (!canDropOnFolder(active, null, folders, notes)) {
+      if (dropTarget?.kind === "root") {
+        setDropTarget(null);
+      }
+      return;
+    }
+    e.preventDefault();
+    e.dataTransfer.dropEffect = "move";
+    if (dropTarget?.kind !== "root") {
+      setDropTarget({ kind: "root" });
+    }
+  };
+
+  const handleRootDragLeave = (e: React.DragEvent) => {
+    if (e.currentTarget.contains(e.relatedTarget as Node | null)) return;
+    if (dropTarget?.kind === "root") {
+      setDropTarget(null);
+    }
+  };
+
+  const handleRootDrop = (e: React.DragEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const active = getActiveDragItem(e);
+    draggingItemRef.current = null;
+    setDraggingItem(null);
+    setDropTarget(null);
+    if (active) {
+      void handleMoveItem(active, null);
     }
   };
 
@@ -331,16 +553,32 @@ export function NotesPage() {
 
   const renderNoteRow = (note: NoteSummary, depth: number) => {
     const isSelected = selectedNoteId === note.id && mode !== "create";
+    const isDragging = draggingItem?.kind === "note" && draggingItem.id === note.id;
     return (
       <li key={`note-${note.id}`}>
         <div
+          draggable={!moving}
+          data-note-id={note.id}
+          onDragStart={(e) => handleDragStartItem(e, { kind: "note", id: note.id })}
+          onDragEnd={handleDragEndItem}
+          onDragOver={(e) => {
+            if (getActiveDragItem(e)) {
+              e.stopPropagation();
+            }
+          }}
           style={{ paddingLeft: `${depth * 16 + 8}px` }}
-          className={`group flex items-center justify-between gap-1 rounded-md py-1.5 pr-2 text-sm transition-colors ${
+          className={`group flex items-center justify-between gap-1 rounded-md py-1.5 pr-2 text-sm transition-colors cursor-grab active:cursor-grabbing ${
+            isDragging ? "opacity-40" : ""
+          } ${
             isSelected
               ? "bg-blue-50 font-semibold text-blue-700"
               : "text-slate-700 hover:bg-slate-100"
           }`}
         >
+          <GripVertical
+            className="h-3.5 w-3.5 shrink-0 text-slate-300 group-hover:text-slate-400"
+            aria-hidden="true"
+          />
           <button
             type="button"
             onClick={() => void loadNote(note.id)}
@@ -365,12 +603,31 @@ export function NotesPage() {
 
   const renderFolderNode = (node: NoteFolderTreeNode, depth: number) => {
     const isCollapsed = collapsed.has(node.folder.id) && !keyword.trim();
+    const isDragging = draggingItem?.kind === "folder" && draggingItem.id === node.folder.id;
+    const isDropTarget = dropTarget?.kind === "folder" && dropTarget.id === node.folder.id;
     return (
       <li key={`folder-${node.folder.id}`}>
         <div
+          draggable={!moving}
+          data-folder-id={node.folder.id}
+          onDragStart={(e) => handleDragStartItem(e, { kind: "folder", id: node.folder.id })}
+          onDragEnd={handleDragEndItem}
+          onDragOver={(e) => handleFolderDragOver(e, node.folder.id)}
+          onDragLeave={(e) => handleFolderDragLeave(e, node.folder.id)}
+          onDrop={(e) => handleFolderDrop(e, node.folder.id)}
           style={{ paddingLeft: `${depth * 16 + 4}px` }}
-          className="group flex items-center justify-between gap-1 rounded-md py-1.5 pr-1 text-sm text-slate-800 hover:bg-slate-100"
+          className={`group flex items-center justify-between gap-1 rounded-md py-1.5 pr-1 text-sm text-slate-800 transition-colors cursor-grab active:cursor-grabbing ${
+            isDragging ? "opacity-40" : ""
+          } ${
+            isDropTarget
+              ? "bg-blue-100 ring-2 ring-inset ring-blue-500 text-blue-900"
+              : "hover:bg-slate-100"
+          }`}
         >
+          <GripVertical
+            className="h-3.5 w-3.5 shrink-0 text-slate-300 group-hover:text-slate-400"
+            aria-hidden="true"
+          />
           <button
             type="button"
             onClick={() => toggleCollapse(node.folder.id)}
@@ -409,9 +666,9 @@ export function NotesPage() {
             </button>
             <button
               type="button"
-              onClick={() => openRenameFolderModal(node.folder)}
-              aria-label={`${node.folder.name} の名前を変更`}
-              title="フォルダ名を変更"
+              onClick={() => openEditFolderModal(node.folder)}
+              aria-label={`${node.folder.name} を編集`}
+              title="フォルダ名・親フォルダを編集"
               className="rounded p-1 text-slate-500 hover:bg-white hover:text-slate-900"
             >
               <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
@@ -437,13 +694,22 @@ export function NotesPage() {
     );
   };
 
+  const canDropDraggingItemToRoot = useMemo(
+    () => (draggingItem ? canDropOnFolder(draggingItem, null, folders, notes) : false),
+    [draggingItem, folders, notes],
+  );
+
   return (
-    <div className={`space-y-4 ${isResizing ? "select-none cursor-col-resize" : ""}`}>
+    <div
+      className={`space-y-4 ${isResizing ? "select-none cursor-col-resize" : ""} ${
+        draggingItem ? "select-none" : ""
+      }`}
+    >
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-2xl font-bold text-slate-900">ノート</h1>
           <p className="text-sm text-slate-500">
-            Markdown・Mermaid 対応のメモを階層フォルダで整理できます。境界をドラッグして表示幅を調整できます。
+            Markdown・Mermaid 対応のメモを階層フォルダで整理できます。ツリー内のフォルダやノートはドラッグ＆ドロップで階層移動できます。
           </p>
         </div>
         <div className="flex items-center gap-2">
@@ -469,6 +735,23 @@ export function NotesPage() {
       {error && (
         <div className="rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
           {error}
+        </div>
+      )}
+
+      {statusMessage && !error && (
+        <div
+          role="status"
+          className="flex items-center justify-between gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-sm text-emerald-800"
+        >
+          <span>{statusMessage}</span>
+          <button
+            type="button"
+            onClick={() => setStatusMessage(null)}
+            aria-label="通知を閉じる"
+            className="rounded p-0.5 text-emerald-600 hover:bg-emerald-100"
+          >
+            <X className="h-4 w-4" aria-hidden="true" />
+          </button>
         </div>
       )}
 
@@ -510,7 +793,29 @@ export function NotesPage() {
             </div>
           </div>
 
-          <div className="flex-1 overflow-y-auto p-2">
+          <div
+            onDragOver={handleRootDragOver}
+            onDragLeave={handleRootDragLeave}
+            onDrop={handleRootDrop}
+            className={`flex-1 overflow-y-auto p-2 transition-colors ${
+              dropTarget?.kind === "root" ? "bg-blue-50/70 ring-2 ring-inset ring-blue-400" : ""
+            }`}
+          >
+            {canDropDraggingItemToRoot && (
+              <div
+                data-drop-root="true"
+                onDragOver={handleRootDragOver}
+                onDragLeave={handleRootDragLeave}
+                onDrop={handleRootDrop}
+                className={`mb-2 rounded-lg border-2 border-dashed px-3 py-2 text-center text-xs font-medium transition-colors ${
+                  dropTarget?.kind === "root"
+                    ? "border-blue-500 bg-blue-100 text-blue-800"
+                    : "border-slate-300 bg-white text-slate-500"
+                }`}
+              >
+                ここにドロップしてトップ直下へ移動
+              </div>
+            )}
             {loadingTree ? (
               <p className="p-4 text-center text-xs text-slate-400">読み込み中...</p>
             ) : tree.folders.length === 0 && tree.notes.length === 0 ? (
@@ -694,20 +999,20 @@ export function NotesPage() {
         </section>
       </div>
 
-      {/* Folder Create / Rename Modal */}
+      {/* Folder Create / Edit Modal */}
       {folderModal && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4"
           role="dialog"
           aria-modal="true"
-          aria-label={folderModal.kind === "create" ? "フォルダ作成" : "フォルダ名変更"}
+          aria-label={folderModal.kind === "create" ? "フォルダ作成" : "フォルダ編集"}
         >
           <form
             onSubmit={handleSubmitFolderModal}
             className="w-full max-w-md rounded-2xl bg-white p-6 shadow-xl space-y-4"
           >
             <h2 className="text-lg font-bold text-slate-900">
-              {folderModal.kind === "create" ? "フォルダ作成" : "フォルダ名の変更"}
+              {folderModal.kind === "create" ? "フォルダ作成" : "フォルダの編集"}
             </h2>
             {folderModal.kind === "create" && folderModal.parentName && (
               <p className="text-xs text-slate-500">
@@ -728,6 +1033,26 @@ export function NotesPage() {
                 className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-blue-500 focus:outline-none"
               />
             </div>
+            {folderModal.kind === "edit" && (
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  親フォルダ
+                </label>
+                <select
+                  aria-label="親フォルダ"
+                  value={folderParentInput}
+                  onChange={(e) => setFolderParentInput(e.target.value)}
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-blue-500 focus:outline-none"
+                >
+                  <option value="">なし（トップ直下）</option>
+                  {editableParentOptions.map((opt) => (
+                    <option key={opt.id} value={opt.id}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
             <div className="flex justify-end gap-2 pt-2">
               <button
                 type="button"
@@ -740,7 +1065,7 @@ export function NotesPage() {
                 type="submit"
                 className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700"
               >
-                {folderModal.kind === "create" ? "作成" : "変更"}
+                {folderModal.kind === "create" ? "作成" : "保存"}
               </button>
             </div>
           </form>
