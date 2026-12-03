@@ -15,6 +15,9 @@ class SearchEntityType(StrEnum):
     WORK_ITEM_ATTACHMENT = "work_item_attachment"
     STORED_FILE = "stored_file"
     NOTE = "note"
+    RETROSPECTIVE = "retrospective"
+    LESSON = "lesson"
+    RISK = "risk"
 
 
 class SearchResultItem(BaseModel):

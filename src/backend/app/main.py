@@ -5,13 +5,17 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
-from app.api import comments, files, notes, reports, search, tasks, transfer, work_items
+from app.api import comments, files, ledgers, notes, reports, search, tasks, transfer, work_items
 from app.core.config import Settings, get_settings
 from app.core.database import Base, init_engine
 from app.core.exceptions import register_exception_handlers
 from app.models import (  # noqa: F401
+    LessonLearned,
     Note,
     NoteFolder,
+    Retrospective,
+    RetrospectiveTemplate,
+    Risk,
     StoredFile,
     Task,
     TaskAttachment,
@@ -46,6 +50,7 @@ def create_app(settings: Settings | None = None, init_db: bool = True) -> FastAP
     app.include_router(comments.router, prefix=cfg.api_prefix)
     app.include_router(files.router, prefix=cfg.api_prefix)
     app.include_router(notes.router, prefix=cfg.api_prefix)
+    app.include_router(ledgers.router, prefix=cfg.api_prefix)
     app.include_router(reports.router, prefix=cfg.api_prefix)
     app.include_router(search.router, prefix=cfg.api_prefix)
     app.include_router(transfer.router, prefix=cfg.api_prefix)

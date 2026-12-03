@@ -3,11 +3,20 @@ import type {
   Attachment,
   ImportResult,
   ImportValidationResult,
+  LessonCategory,
+  LessonLearned,
+  LessonType,
   NoteDetail,
   NoteFolder,
   NoteTreeResponse,
   PeriodReportResponse,
   Priority,
+  Retrospective,
+  RetrospectiveFramework,
+  RetrospectiveTemplate,
+  RiskItem,
+  RiskLevel,
+  RiskStatus,
   SearchEntityType,
   SearchResponse,
   StoredFile,
@@ -469,5 +478,217 @@ export const api = {
     if (params?.limit !== undefined) qs.set("limit", String(params.limit));
     if (params?.offset !== undefined) qs.set("offset", String(params.offset));
     return request<SearchResponse>(`/search?${qs.toString()}`);
+  },
+
+  // Ledgers: Retrospective Templates
+  listRetrospectiveTemplates(): Promise<RetrospectiveTemplate[]> {
+    return request<RetrospectiveTemplate[]>("/ledgers/retrospective-templates");
+  },
+  createRetrospectiveTemplate(payload: {
+    name: string;
+    framework?: RetrospectiveFramework;
+    content?: string;
+    is_default?: boolean;
+  }): Promise<RetrospectiveTemplate> {
+    return request<RetrospectiveTemplate>("/ledgers/retrospective-templates", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+  },
+  seedDefaultRetrospectiveTemplates(): Promise<RetrospectiveTemplate[]> {
+    return request<RetrospectiveTemplate[]>("/ledgers/retrospective-templates/seed-defaults", {
+      method: "POST",
+    });
+  },
+  updateRetrospectiveTemplate(
+    templateId: number,
+    payload: {
+      name?: string;
+      framework?: RetrospectiveFramework;
+      content?: string;
+      is_default?: boolean;
+    },
+  ): Promise<RetrospectiveTemplate> {
+    return request<RetrospectiveTemplate>(`/ledgers/retrospective-templates/${templateId}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+  },
+  deleteRetrospectiveTemplate(templateId: number): Promise<void> {
+    return request<void>(`/ledgers/retrospective-templates/${templateId}`, {
+      method: "DELETE",
+    });
+  },
+
+  // Ledgers: Retrospectives
+  listRetrospectives(params?: {
+    task_id?: number;
+    framework?: RetrospectiveFramework;
+    q?: string;
+  }): Promise<Retrospective[]> {
+    const qs = new URLSearchParams();
+    if (params?.task_id !== undefined) qs.set("task_id", String(params.task_id));
+    if (params?.framework) qs.set("framework", params.framework);
+    if (params?.q) qs.set("q", params.q);
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    return request<Retrospective[]>(`/ledgers/retrospectives${suffix}`);
+  },
+  createRetrospective(payload: {
+    title: string;
+    task_id?: number | null;
+    template_id?: number | null;
+    framework?: RetrospectiveFramework | null;
+    content?: string | null;
+    retrospective_date?: string | null;
+  }): Promise<Retrospective> {
+    return request<Retrospective>("/ledgers/retrospectives", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+  },
+  updateRetrospective(
+    retrospectiveId: number,
+    payload: {
+      title?: string;
+      task_id?: number | null;
+      template_id?: number | null;
+      framework?: RetrospectiveFramework;
+      content?: string;
+      retrospective_date?: string | null;
+    },
+  ): Promise<Retrospective> {
+    return request<Retrospective>(`/ledgers/retrospectives/${retrospectiveId}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+  },
+  deleteRetrospective(retrospectiveId: number): Promise<void> {
+    return request<void>(`/ledgers/retrospectives/${retrospectiveId}`, {
+      method: "DELETE",
+    });
+  },
+
+  // Ledgers: Lessons Learned
+  listLessons(params?: {
+    task_id?: number;
+    retrospective_id?: number;
+    lesson_type?: LessonType;
+    category?: LessonCategory;
+    q?: string;
+  }): Promise<LessonLearned[]> {
+    const qs = new URLSearchParams();
+    if (params?.task_id !== undefined) qs.set("task_id", String(params.task_id));
+    if (params?.retrospective_id !== undefined) {
+      qs.set("retrospective_id", String(params.retrospective_id));
+    }
+    if (params?.lesson_type) qs.set("lesson_type", params.lesson_type);
+    if (params?.category) qs.set("category", params.category);
+    if (params?.q) qs.set("q", params.q);
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    return request<LessonLearned[]>(`/ledgers/lessons${suffix}`);
+  },
+  createLesson(payload: {
+    title: string;
+    task_id?: number | null;
+    retrospective_id?: number | null;
+    category?: LessonCategory;
+    lesson_type?: LessonType;
+    situation?: string;
+    root_cause?: string;
+    countermeasure?: string;
+  }): Promise<LessonLearned> {
+    return request<LessonLearned>("/ledgers/lessons", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+  },
+  updateLesson(
+    lessonId: number,
+    payload: {
+      title?: string;
+      task_id?: number | null;
+      retrospective_id?: number | null;
+      category?: LessonCategory;
+      lesson_type?: LessonType;
+      situation?: string;
+      root_cause?: string;
+      countermeasure?: string;
+    },
+  ): Promise<LessonLearned> {
+    return request<LessonLearned>(`/ledgers/lessons/${lessonId}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+  },
+  deleteLesson(lessonId: number): Promise<void> {
+    return request<void>(`/ledgers/lessons/${lessonId}`, {
+      method: "DELETE",
+    });
+  },
+
+  // Ledgers: Risks
+  listRisks(params?: {
+    task_id?: number;
+    status?: RiskStatus;
+    probability?: RiskLevel;
+    impact?: RiskLevel;
+    q?: string;
+  }): Promise<RiskItem[]> {
+    const qs = new URLSearchParams();
+    if (params?.task_id !== undefined) qs.set("task_id", String(params.task_id));
+    if (params?.status) qs.set("status", params.status);
+    if (params?.probability) qs.set("probability", params.probability);
+    if (params?.impact) qs.set("impact", params.impact);
+    if (params?.q) qs.set("q", params.q);
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    return request<RiskItem[]>(`/ledgers/risks${suffix}`);
+  },
+  createRisk(payload: {
+    title: string;
+    task_id?: number | null;
+    description?: string;
+    probability?: RiskLevel;
+    impact?: RiskLevel;
+    status?: RiskStatus;
+    mitigation_plan?: string;
+    contingency_plan?: string;
+    due_date?: string | null;
+  }): Promise<RiskItem> {
+    return request<RiskItem>("/ledgers/risks", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+  },
+  updateRisk(
+    riskId: number,
+    payload: {
+      title?: string;
+      task_id?: number | null;
+      description?: string;
+      probability?: RiskLevel;
+      impact?: RiskLevel;
+      status?: RiskStatus;
+      mitigation_plan?: string;
+      contingency_plan?: string;
+      due_date?: string | null;
+    },
+  ): Promise<RiskItem> {
+    return request<RiskItem>(`/ledgers/risks/${riskId}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+  },
+  deleteRisk(riskId: number): Promise<void> {
+    return request<void>(`/ledgers/risks/${riskId}`, {
+      method: "DELETE",
+    });
   },
 };

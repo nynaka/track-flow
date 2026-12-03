@@ -211,6 +211,16 @@ export function TransferPage() {
               タスク: {validation.counts.tasks} / 作業項目: {validation.counts.work_items} / コメント:{" "}
               {validation.counts.task_comments + validation.counts.work_item_comments} / ファイル:{" "}
               {validation.counts.stored_files}（既存重複再利用: {validation.duplicate_files_count} 件）
+              {(validation.counts.retrospectives ?? 0) +
+                (validation.counts.lessons_learned ?? 0) +
+                (validation.counts.risks ?? 0) >
+                0 && (
+                <>
+                  {" "}
+                  / 振り返り: {validation.counts.retrospectives ?? 0} / 教訓:{" "}
+                  {validation.counts.lessons_learned ?? 0} / リスク: {validation.counts.risks ?? 0}
+                </>
+              )}
             </div>
             {validation.warnings.length > 0 && (
               <ul className="list-disc pl-5 text-xs text-amber-800">

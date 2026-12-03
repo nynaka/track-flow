@@ -2,6 +2,7 @@ import { BrowserRouter, Route, Routes } from "react-router-dom";
 import { Layout } from "./components/Layout";
 import { ActivityReportPage } from "./pages/ActivityReportPage";
 import { FilesPage } from "./pages/FilesPage";
+import { LedgersPage } from "./pages/LedgersPage";
 import { NotesPage } from "./pages/NotesPage";
 import { OtherTaskListPage } from "./pages/OtherTaskListPage";
 import { SearchPage } from "./pages/SearchPage";
@@ -20,6 +21,7 @@ export function App() {
           <Route path="/activity" element={<ActivityReportPage />} />
           <Route path="/search" element={<SearchPage />} />
           <Route path="/notes" element={<NotesPage />} />
+          <Route path="/ledgers" element={<LedgersPage />} />
           <Route path="/files" element={<FilesPage />} />
           <Route path="/transfer" element={<TransferPage />} />
         </Routes>

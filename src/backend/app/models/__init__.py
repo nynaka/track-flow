@@ -1,5 +1,6 @@
 from app.models.comment import TaskComment, WorkItemComment
 from app.models.file import StoredFile, TaskAttachment, WorkItemAttachment
+from app.models.ledger import LessonLearned, Retrospective, RetrospectiveTemplate, Risk
 from app.models.note import Note, NoteFolder
 from app.models.task import Task
 from app.models.work_item import WorkItem
@@ -14,4 +15,8 @@ __all__ = [
     "WorkItemAttachment",
     "NoteFolder",
     "Note",
+    "RetrospectiveTemplate",
+    "Retrospective",
+    "LessonLearned",
+    "Risk",
 ]

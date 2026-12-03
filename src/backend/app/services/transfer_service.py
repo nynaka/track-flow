@@ -14,6 +14,17 @@ from app.core.config import Settings
 from app.core.exceptions import AppError
 from app.models.comment import TaskComment, WorkItemComment
 from app.models.file import StoredFile, TaskAttachment, WorkItemAttachment
+from app.models.ledger import (
+    LessonCategory,
+    LessonLearned,
+    LessonType,
+    Retrospective,
+    RetrospectiveFramework,
+    RetrospectiveTemplate,
+    Risk,
+    RiskLevel,
+    RiskStatus,
+)
 from app.models.note import Note, NoteFolder
 from app.models.task import ArchiveState, Priority, Task, TaskStatus, utcnow
 from app.models.work_item import WorkItem
@@ -22,9 +33,13 @@ from app.schemas.transfer import (
     ExportBundle,
     ExportCounts,
     ExportData,
+    ExportLessonLearnedRecord,
     ExportManifest,
     ExportNoteFolderRecord,
     ExportNoteRecord,
+    ExportRetrospectiveRecord,
+    ExportRetrospectiveTemplateRecord,
+    ExportRiskRecord,
     ExportStoredFileRecord,
     ExportTaskAttachmentRecord,
     ExportTaskCommentRecord,
@@ -36,8 +51,8 @@ from app.schemas.transfer import (
 )
 from app.services.file_service import compute_relative_storage_path, sanitize_filename
 
-SUPPORTED_FORMAT_VERSION = "1.8"
-ACCEPTED_FORMAT_VERSIONS = {"1.0", "1.1", "1.2", "1.3", "1.4", "1.5", "1.6", "1.7", "1.8"}
+SUPPORTED_FORMAT_VERSION = "1.9"
+ACCEPTED_FORMAT_VERSIONS = {"1.0", "1.1", "1.2", "1.3", "1.4", "1.5", "1.6", "1.7", "1.8", "1.9"}
 
 
 def build_export_bundle(db: Session, includes_files: bool) -> ExportBundle:
@@ -50,6 +65,12 @@ def build_export_bundle(db: Session, includes_files: bool) -> ExportBundle:
     task_attachments = db.scalars(select(TaskAttachment).order_by(TaskAttachment.id)).all()
     note_folders = db.scalars(select(NoteFolder).order_by(NoteFolder.id)).all()
     notes = db.scalars(select(Note).order_by(Note.id)).all()
+    retrospective_templates = db.scalars(
+        select(RetrospectiveTemplate).order_by(RetrospectiveTemplate.id)
+    ).all()
+    retrospectives = db.scalars(select(Retrospective).order_by(Retrospective.id)).all()
+    lessons_learned = db.scalars(select(LessonLearned).order_by(LessonLearned.id)).all()
+    risks = db.scalars(select(Risk).order_by(Risk.id)).all()
 
     data = ExportData(
         tasks=[
@@ -162,6 +183,65 @@ def build_export_bundle(db: Session, includes_files: bool) -> ExportBundle:
             )
             for n in notes
         ],
+        retrospective_templates=[
+            ExportRetrospectiveTemplateRecord(
+                id=t.id,
+                name=t.name,
+                framework=RetrospectiveFramework(t.framework),
+                content=t.content,
+                is_default=t.is_default,
+                created_at=t.created_at,
+                updated_at=t.updated_at,
+            )
+            for t in retrospective_templates
+        ],
+        retrospectives=[
+            ExportRetrospectiveRecord(
+                id=r.id,
+                task_id=r.task_id,
+                template_id=r.template_id,
+                title=r.title,
+                framework=RetrospectiveFramework(r.framework),
+                content=r.content,
+                retrospective_date=r.retrospective_date,
+                created_at=r.created_at,
+                updated_at=r.updated_at,
+            )
+            for r in retrospectives
+        ],
+        lessons_learned=[
+            ExportLessonLearnedRecord(
+                id=ls.id,
+                task_id=ls.task_id,
+                retrospective_id=ls.retrospective_id,
+                title=ls.title,
+                category=LessonCategory(ls.category),
+                lesson_type=LessonType(ls.lesson_type),
+                situation=ls.situation,
+                root_cause=ls.root_cause,
+                countermeasure=ls.countermeasure,
+                created_at=ls.created_at,
+                updated_at=ls.updated_at,
+            )
+            for ls in lessons_learned
+        ],
+        risks=[
+            ExportRiskRecord(
+                id=rk.id,
+                task_id=rk.task_id,
+                title=rk.title,
+                description=rk.description,
+                probability=RiskLevel(rk.probability),
+                impact=RiskLevel(rk.impact),
+                status=RiskStatus(rk.status),
+                mitigation_plan=rk.mitigation_plan,
+                contingency_plan=rk.contingency_plan,
+                due_date=rk.due_date,
+                created_at=rk.created_at,
+                updated_at=rk.updated_at,
+            )
+            for rk in risks
+        ],
     )
     manifest = ExportManifest(
         format_version=SUPPORTED_FORMAT_VERSION,
@@ -178,6 +258,10 @@ def build_export_bundle(db: Session, includes_files: bool) -> ExportBundle:
             task_attachments=len(data.task_attachments),
             note_folders=len(data.note_folders),
             notes=len(data.notes),
+            retrospective_templates=len(data.retrospective_templates),
+            retrospectives=len(data.retrospectives),
+            lessons_learned=len(data.lessons_learned),
+            risks=len(data.risks),
         ),
     )
     return ExportBundle(manifest=manifest, data=data)
@@ -390,6 +474,22 @@ def _validate_bundle_integrity(
         if n.folder_id is not None and n.folder_id not in folder_map:
             errors.append(f"ノート {n.id} の所属フォルダ {n.folder_id} が存在しません。")
 
+    tpl_ids = {t.id for t in data.retrospective_templates}
+    retro_ids = {r.id for r in data.retrospectives}
+    for r in data.retrospectives:
+        if r.task_id is not None and r.task_id not in task_map:
+            errors.append(f"振り返り {r.id} の対象タスク {r.task_id} が存在しません。")
+        if r.template_id is not None and r.template_id not in tpl_ids:
+            errors.append(f"振り返り {r.id} のひな形 {r.template_id} が存在しません。")
+    for ls in data.lessons_learned:
+        if ls.task_id is not None and ls.task_id not in task_map:
+            errors.append(f"教訓 {ls.id} の対象タスク {ls.task_id} が存在しません。")
+        if ls.retrospective_id is not None and ls.retrospective_id not in retro_ids:
+            errors.append(f"教訓 {ls.id} の参照振り返り {ls.retrospective_id} が存在しません。")
+    for rk in data.risks:
+        if rk.task_id is not None and rk.task_id not in task_map:
+            errors.append(f"リスク {rk.id} の対象タスク {rk.task_id} が存在しません。")
+
     counts = ExportCounts(
         tasks=len(data.tasks),
         work_items=len(data.work_items),
@@ -400,6 +500,10 @@ def _validate_bundle_integrity(
         task_attachments=len(data.task_attachments),
         note_folders=len(data.note_folders),
         notes=len(data.notes),
+        retrospective_templates=len(data.retrospective_templates),
+        retrospectives=len(data.retrospectives),
+        lessons_learned=len(data.lessons_learned),
+        risks=len(data.risks),
     )
 
     return ImportValidationResult(
@@ -453,6 +557,10 @@ def execute_import_bytes(
                 if sf_old.sha256_hash not in incoming_hashes:
                     old_orphan_paths.append(settings.upload_dir / sf_old.stored_path)
 
+            db.execute(delete(Risk))
+            db.execute(delete(LessonLearned))
+            db.execute(delete(Retrospective))
+            db.execute(delete(RetrospectiveTemplate))
             db.execute(delete(WorkItemAttachment))
             db.execute(delete(TaskAttachment))
             db.execute(delete(WorkItemComment))
@@ -620,6 +728,78 @@ def execute_import_bytes(
                     content=n.content,
                     created_at=n.created_at or now,
                     updated_at=n.updated_at or now,
+                )
+            )
+
+        # 7. Ledgers (templates, retrospectives, lessons learned, risks)
+        tpl_id_map: dict[int, int] = {}
+        for t in data.retrospective_templates:
+            now = utcnow()
+            model_tpl = RetrospectiveTemplate(
+                name=t.name,
+                framework=t.framework.value,
+                content=t.content,
+                is_default=t.is_default,
+                created_at=t.created_at or now,
+                updated_at=t.updated_at or now,
+            )
+            db.add(model_tpl)
+            db.flush()
+            tpl_id_map[t.id] = model_tpl.id
+
+        retro_id_map: dict[int, int] = {}
+        for r in data.retrospectives:
+            now = utcnow()
+            model_retro = Retrospective(
+                task_id=task_id_map[r.task_id] if r.task_id is not None else None,
+                template_id=tpl_id_map[r.template_id] if r.template_id is not None else None,
+                title=r.title,
+                framework=r.framework.value,
+                content=r.content,
+                retrospective_date=r.retrospective_date,
+                created_at=r.created_at or now,
+                updated_at=r.updated_at or now,
+            )
+            db.add(model_retro)
+            db.flush()
+            retro_id_map[r.id] = model_retro.id
+
+        for ls in data.lessons_learned:
+            now = utcnow()
+            db.add(
+                LessonLearned(
+                    task_id=task_id_map[ls.task_id] if ls.task_id is not None else None,
+                    retrospective_id=(
+                        retro_id_map[ls.retrospective_id]
+                        if ls.retrospective_id is not None
+                        else None
+                    ),
+                    title=ls.title,
+                    category=ls.category.value,
+                    lesson_type=ls.lesson_type.value,
+                    situation=ls.situation,
+                    root_cause=ls.root_cause,
+                    countermeasure=ls.countermeasure,
+                    created_at=ls.created_at or now,
+                    updated_at=ls.updated_at or now,
+                )
+            )
+
+        for rk in data.risks:
+            now = utcnow()
+            db.add(
+                Risk(
+                    task_id=task_id_map[rk.task_id] if rk.task_id is not None else None,
+                    title=rk.title,
+                    description=rk.description,
+                    probability=rk.probability.value,
+                    impact=rk.impact.value,
+                    status=rk.status.value,
+                    mitigation_plan=rk.mitigation_plan,
+                    contingency_plan=rk.contingency_plan,
+                    due_date=rk.due_date,
+                    created_at=rk.created_at or now,
+                    updated_at=rk.updated_at or now,
                 )
             )
 

@@ -759,3 +759,24 @@ FastAPI の例外ハンドラで一貫した JSON 形式を返す：
 ### 12.4 Python 依存管理方針
 - 実行用依存は `src/backend/requirements.txt`、テスト・Lint 用依存は `src/backend/requirements-dev.txt`（`-r requirements.txt` を含む）で管理し、editable install（`pip install -e`）なしでローカル開発・Docker ビルド双方から `pip install -r` で統一インストールできるようにしている。
 - `src/backend/pyproject.toml` は `pytest`（`pythonpath = ["."]`）および `ruff` の設定ファイルとして維持する。
+
+---
+
+## 13. 管理台帳モジュール設計（振り返り・教訓・リスク）
+
+- **データモデル（`app/models/ledger.py`, マイグレーション `0010_add_ledgers`）**:
+  - `retrospective_templates`（`id`, `name`, `framework`, `content`, `is_default`, `created_at`, `updated_at`）
+  - `retrospectives`（`id`, `task_id` FK `SET NULL`, `template_id` FK `SET NULL`, `title`, `framework`, `content`, `retrospective_date`, `created_at`, `updated_at`）
+  - `lessons_learned`（`id`, `task_id` FK `SET NULL`, `retrospective_id` FK `SET NULL`, `title`, `category`, `lesson_type`, `situation`, `root_cause`, `countermeasure`, `created_at`, `updated_at`）
+  - `risks`（`id`, `task_id` FK `SET NULL`, `title`, `description`, `probability`, `impact`, `status`, `mitigation_plan`, `contingency_plan`, `due_date`, `created_at`, `updated_at`）
+- **API（`app/api/ledgers.py`, `app/services/ledger_service.py`）**:
+  - `/api/v1/ledgers/retrospective-templates`（CRUD + `POST /seed-defaults`）
+  - `/api/v1/ledgers/retrospectives`（CRUD + `task_id` / `framework` / `q` フィルタ、テンプレート自動適用）
+  - `/api/v1/ledgers/lessons`（CRUD + `task_id` / `retrospective_id` / `lesson_type` / `category` / `q` フィルタ）
+  - `/api/v1/ledgers/risks`（CRUD + `task_id` / `status` / `probability` / `impact` / `q` フィルタ）
+- **フロントエンド（`pages/LedgersPage.tsx`, `utils/ledger.ts`, `pages/TaskDetailPage.tsx`）**:
+  - `/ledgers?tab=retrospectives|lessons|risks&id=<id>` で 3 つの独立した台帳タブと直接リンクをサポート。
+  - タスク詳細画面に任意実施の「振り返り（KPT / KPTA）」セクションを配置し、ひな形選択による即時作成・台帳リンクを提供。
+- **横断連携**:
+  - `search_service.py` に `retrospective` / `lesson` / `risk` を追加。
+  - `transfer_service.py` の `SUPPORTED_FORMAT_VERSION` を `"1.9"` に更新し、全 4 テーブルの ID リマッピング付きエクスポート／インポート（旧バージョン後方互換）に対応。

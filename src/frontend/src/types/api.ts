@@ -147,6 +147,10 @@ export interface ExportCounts {
   task_attachments?: number;
   note_folders?: number;
   notes?: number;
+  retrospective_templates?: number;
+  retrospectives?: number;
+  lessons_learned?: number;
+  risks?: number;
 }
 
 export interface NoteFolder {
@@ -260,7 +264,10 @@ export type SearchEntityType =
   | "task_attachment"
   | "work_item_attachment"
   | "stored_file"
-  | "note";
+  | "note"
+  | "retrospective"
+  | "lesson"
+  | "risk";
 
 export interface SearchResultItem {
   entity_type: SearchEntityType;
@@ -295,4 +302,72 @@ export interface TaskZipImportResult {
   imported_attachments: number;
   reused_files: number;
   warnings: string[];
+}
+
+export type RetrospectiveFramework = "kpt" | "kpta" | "other";
+export type LessonType = "failure" | "success" | "improvement";
+export type LessonCategory =
+  | "process"
+  | "technical"
+  | "communication"
+  | "estimation"
+  | "quality"
+  | "general";
+export type RiskLevel = "low" | "medium" | "high";
+export type RiskStatus = "open" | "mitigating" | "occurred" | "closed";
+
+export interface RetrospectiveTemplate {
+  id: number;
+  name: string;
+  framework: RetrospectiveFramework;
+  content: string;
+  is_default: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface Retrospective {
+  id: number;
+  task_id: number | null;
+  task_title: string | null;
+  template_id: number | null;
+  template_name: string | null;
+  title: string;
+  framework: RetrospectiveFramework;
+  content: string;
+  retrospective_date: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface LessonLearned {
+  id: number;
+  task_id: number | null;
+  task_title: string | null;
+  retrospective_id: number | null;
+  retrospective_title: string | null;
+  title: string;
+  category: LessonCategory;
+  lesson_type: LessonType;
+  situation: string;
+  root_cause: string;
+  countermeasure: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface RiskItem {
+  id: number;
+  task_id: number | null;
+  task_title: string | null;
+  title: string;
+  description: string;
+  probability: RiskLevel;
+  impact: RiskLevel;
+  status: RiskStatus;
+  mitigation_plan: string;
+  contingency_plan: string;
+  due_date: string | null;
+  created_at: string;
+  updated_at: string;
 }

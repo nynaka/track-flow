@@ -1,5 +1,6 @@
 import {
   ArrowLeftRight,
+  BookOpenCheck,
   CalendarRange,
   FolderKanban,
   HardDrive,
@@ -53,6 +54,10 @@ export function Layout({ children }: LayoutProps) {
               <NavLink to="/notes" className={navLinkClass}>
                 <NotebookPen className="h-4 w-4" aria-hidden="true" />
                 <span>ノート</span>
+              </NavLink>
+              <NavLink to="/ledgers" className={navLinkClass}>
+                <BookOpenCheck className="h-4 w-4" aria-hidden="true" />
+                <span>台帳</span>
               </NavLink>
               <NavLink to="/files" className={navLinkClass}>
                 <HardDrive className="h-4 w-4" aria-hidden="true" />

@@ -3,6 +3,13 @@ from typing import Literal
 
 from pydantic import BaseModel, Field, model_validator
 
+from app.models.ledger import (
+    LessonCategory,
+    LessonType,
+    RetrospectiveFramework,
+    RiskLevel,
+    RiskStatus,
+)
 from app.models.task import ArchiveState, Priority, TaskStatus
 
 
@@ -114,6 +121,57 @@ class ExportNoteRecord(BaseModel):
     updated_at: datetime | None = None
 
 
+class ExportRetrospectiveTemplateRecord(BaseModel):
+    id: int
+    name: str = Field(min_length=1, max_length=255)
+    framework: RetrospectiveFramework = RetrospectiveFramework.KPT
+    content: str = ""
+    is_default: bool = False
+    created_at: datetime | None = None
+    updated_at: datetime | None = None
+
+
+class ExportRetrospectiveRecord(BaseModel):
+    id: int
+    task_id: int | None = None
+    template_id: int | None = None
+    title: str = Field(min_length=1, max_length=255)
+    framework: RetrospectiveFramework = RetrospectiveFramework.KPT
+    content: str = ""
+    retrospective_date: date | None = None
+    created_at: datetime | None = None
+    updated_at: datetime | None = None
+
+
+class ExportLessonLearnedRecord(BaseModel):
+    id: int
+    task_id: int | None = None
+    retrospective_id: int | None = None
+    title: str = Field(min_length=1, max_length=255)
+    category: LessonCategory = LessonCategory.GENERAL
+    lesson_type: LessonType = LessonType.FAILURE
+    situation: str = ""
+    root_cause: str = ""
+    countermeasure: str = ""
+    created_at: datetime | None = None
+    updated_at: datetime | None = None
+
+
+class ExportRiskRecord(BaseModel):
+    id: int
+    task_id: int | None = None
+    title: str = Field(min_length=1, max_length=255)
+    description: str = ""
+    probability: RiskLevel = RiskLevel.MEDIUM
+    impact: RiskLevel = RiskLevel.MEDIUM
+    status: RiskStatus = RiskStatus.OPEN
+    mitigation_plan: str = ""
+    contingency_plan: str = ""
+    due_date: date | None = None
+    created_at: datetime | None = None
+    updated_at: datetime | None = None
+
+
 class ExportCounts(BaseModel):
     tasks: int = 0
     work_items: int = 0
@@ -124,10 +182,14 @@ class ExportCounts(BaseModel):
     task_attachments: int = 0
     note_folders: int = 0
     notes: int = 0
+    retrospective_templates: int = 0
+    retrospectives: int = 0
+    lessons_learned: int = 0
+    risks: int = 0
 
 
 class ExportManifest(BaseModel):
-    format_version: str = "1.8"
+    format_version: str = "1.9"
     app: str = "track-flow"
     exported_at: datetime | None = None
     includes_files: bool = False
@@ -144,6 +206,10 @@ class ExportData(BaseModel):
     task_attachments: list[ExportTaskAttachmentRecord] = []
     note_folders: list[ExportNoteFolderRecord] = []
     notes: list[ExportNoteRecord] = []
+    retrospective_templates: list[ExportRetrospectiveTemplateRecord] = []
+    retrospectives: list[ExportRetrospectiveRecord] = []
+    lessons_learned: list[ExportLessonLearnedRecord] = []
+    risks: list[ExportRiskRecord] = []
 
 
 class ExportBundle(BaseModel):
