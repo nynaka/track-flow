@@ -159,6 +159,7 @@ export const api = {
       planned_end_date?: string | null;
       actual_start_date?: string | null;
       actual_end_date?: string | null;
+      progress?: number;
     },
   ): Promise<WorkItemDetail> {
     return request<WorkItemDetail>(`/tasks/${taskId}/work-items`, {
@@ -177,6 +178,7 @@ export const api = {
       planned_end_date?: string | null;
       actual_start_date?: string | null;
       actual_end_date?: string | null;
+      progress?: number;
       sort_order?: number;
     },
   ): Promise<WorkItemDetail> {

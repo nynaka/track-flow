@@ -20,6 +20,7 @@ export function WorkItemModal({ item, onClose, onUpdated }: WorkItemModalProps) 
   const [plannedEnd, setPlannedEnd] = useState(item.planned_end_date ?? "");
   const [actualStart, setActualStart] = useState(item.actual_start_date ?? "");
   const [actualEnd, setActualEnd] = useState(item.actual_end_date ?? "");
+  const [progress, setProgress] = useState<number>(item.progress ?? 0);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -46,6 +47,7 @@ export function WorkItemModal({ item, onClose, onUpdated }: WorkItemModalProps) 
     setPlannedEnd(item.planned_end_date ?? "");
     setActualStart(item.actual_start_date ?? "");
     setActualEnd(item.actual_end_date ?? "");
+    setProgress(item.progress ?? 0);
   }, [item]);
 
   useEffect(() => {
@@ -58,6 +60,7 @@ export function WorkItemModal({ item, onClose, onUpdated }: WorkItemModalProps) 
     setNotice(null);
     setSaving(true);
     try {
+      const nextProgress = actualEnd ? 100 : Math.max(0, Math.min(100, Math.round(progress)));
       await api.updateWorkItem(item.id, {
         title: title.trim(),
         description,
@@ -66,7 +69,9 @@ export function WorkItemModal({ item, onClose, onUpdated }: WorkItemModalProps) 
         planned_end_date: plannedEnd || null,
         actual_start_date: actualStart || null,
         actual_end_date: actualEnd || null,
+        progress: nextProgress,
       });
+      setProgress(nextProgress);
       await onUpdated();
       setNotice("作業項目を保存しました。");
     } catch (err) {
@@ -222,6 +227,62 @@ export function WorkItemModal({ item, onClose, onUpdated }: WorkItemModalProps) 
                   onChange={(e) => setActualEnd(e.target.value)}
                   className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-sm"
                 />
+              </div>
+            </div>
+
+            <div className="rounded-lg border border-slate-200 bg-slate-50/70 px-3.5 py-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5">
+                <label
+                  htmlFor="work-item-progress-input"
+                  className="text-xs font-semibold text-slate-700"
+                >
+                  進捗率（WBS イナズマ線に反映・実績終了日の保存時は自動で 100%）
+                </label>
+                <div className="flex items-center gap-1.5">
+                  {[0, 25, 50, 75, 100].map((pct) => (
+                    <button
+                      key={pct}
+                      type="button"
+                      onClick={() => setProgress(pct)}
+                      className={`rounded px-2 py-0.5 text-[11px] font-medium transition-colors ${
+                        progress === pct
+                          ? "bg-blue-600 text-white"
+                          : "bg-white text-slate-600 border border-slate-200 hover:bg-slate-100"
+                      }`}
+                    >
+                      {pct}%
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <div className="flex items-center gap-3">
+                <input
+                  type="range"
+                  min={0}
+                  max={100}
+                  step={5}
+                  value={progress}
+                  onChange={(e) => setProgress(Number(e.target.value))}
+                  aria-label="進捗率スライダー"
+                  className="flex-1 accent-blue-600"
+                />
+                <div className="flex items-center gap-1">
+                  <input
+                    id="work-item-progress-input"
+                    type="number"
+                    min={0}
+                    max={100}
+                    value={progress}
+                    onChange={(e) => {
+                      const val = Number(e.target.value);
+                      if (!Number.isNaN(val)) {
+                        setProgress(Math.max(0, Math.min(100, Math.round(val))));
+                      }
+                    }}
+                    className="w-16 rounded-lg border border-slate-300 bg-white px-2 py-1 text-right text-sm tabular-nums"
+                  />
+                  <span className="text-xs font-medium text-slate-600">%</span>
+                </div>
               </div>
             </div>
 

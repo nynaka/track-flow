@@ -29,6 +29,7 @@ class ExportWorkItemRecord(BaseModel):
     planned_end_date: date | None = None
     actual_start_date: date | None = None
     actual_end_date: date | None = None
+    progress: int = Field(default=0, ge=0, le=100)
     sort_order: int = 0
     created_at: datetime | None = None
     updated_at: datetime | None = None
@@ -126,7 +127,7 @@ class ExportCounts(BaseModel):
 
 
 class ExportManifest(BaseModel):
-    format_version: str = "1.5"
+    format_version: str = "1.8"
     app: str = "track-flow"
     exported_at: datetime | None = None
     includes_files: bool = False

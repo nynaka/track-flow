@@ -107,4 +107,22 @@ describe("MarkdownView code block copy button", () => {
       expect(heading?.textContent).toBe(`H${level}`);
     }
   });
+
+  it("renders hyperlinks with target=_blank and rel=noopener noreferrer", () => {
+    const md = "See [Docs](https://example.com/docs) and [Top](#top).";
+
+    act(() => {
+      root.render(<MarkdownView content={md} />);
+    });
+
+    const links = Array.from(container.querySelectorAll<HTMLAnchorElement>("a"));
+    expect(links).toHaveLength(2);
+
+    expect(links[0].getAttribute("href")).toBe("https://example.com/docs");
+    expect(links[0].getAttribute("target")).toBe("_blank");
+    expect(links[0].getAttribute("rel")).toBe("noopener noreferrer");
+
+    expect(links[1].getAttribute("href")).toBe("#top");
+    expect(links[1].getAttribute("target")).toBeNull();
+  });
 });

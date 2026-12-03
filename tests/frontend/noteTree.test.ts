@@ -4,7 +4,9 @@ import {
   MAX_SIDEBAR_WIDTH,
   MIN_SIDEBAR_WIDTH,
   buildNoteTree,
+  canDropOnFolder,
   clampSidebarWidth,
+  collectFolderDescendantIds,
   countFolderDescendants,
   filterNoteTree,
 } from "../../src/frontend/src/utils/noteTree";
@@ -57,5 +59,42 @@ describe("noteTree utilities", () => {
     expect(clampSidebarWidth(50)).toBe(MIN_SIDEBAR_WIDTH);
     expect(clampSidebarWidth(1200)).toBe(MAX_SIDEBAR_WIDTH);
     expect(clampSidebarWidth(320)).toBe(320);
+  });
+
+  it("collects a folder and all of its descendant folder ids", () => {
+    expect(Array.from(collectFolderDescendantIds(1, sampleFolders)).sort((a, b) => a - b)).toEqual([
+      1, 2, 3,
+    ]);
+    expect(Array.from(collectFolderDescendantIds(3, sampleFolders))).toEqual([3]);
+  });
+
+  it("validates note drag-and-drop targets", () => {
+    // Root Memo (id=10, folder_id=null) -> folder 1 is valid, root (null) is no-op
+    expect(canDropOnFolder({ kind: "note", id: 10 }, 1, sampleFolders, sampleNotes)).toBe(true);
+    expect(canDropOnFolder({ kind: "note", id: 10 }, null, sampleFolders, sampleNotes)).toBe(false);
+    // Overview (id=11, folder_id=1) -> folder 4 or root (null) is valid, same folder 1 is no-op
+    expect(canDropOnFolder({ kind: "note", id: 11 }, 4, sampleFolders, sampleNotes)).toBe(true);
+    expect(canDropOnFolder({ kind: "note", id: 11 }, null, sampleFolders, sampleNotes)).toBe(true);
+    expect(canDropOnFolder({ kind: "note", id: 11 }, 1, sampleFolders, sampleNotes)).toBe(false);
+    // Unknown target folder or unknown note is invalid
+    expect(canDropOnFolder({ kind: "note", id: 11 }, 999, sampleFolders, sampleNotes)).toBe(false);
+    expect(canDropOnFolder({ kind: "note", id: 999 }, 1, sampleFolders, sampleNotes)).toBe(false);
+  });
+
+  it("validates folder drag-and-drop targets and prevents circular references", () => {
+    // Engineering (id=1, parent_id=null) -> Archive (id=4) is valid
+    expect(canDropOnFolder({ kind: "folder", id: 1 }, 4, sampleFolders, sampleNotes)).toBe(true);
+    // Self or descendants (1, 2, 3) are forbidden
+    expect(canDropOnFolder({ kind: "folder", id: 1 }, 1, sampleFolders, sampleNotes)).toBe(false);
+    expect(canDropOnFolder({ kind: "folder", id: 1 }, 2, sampleFolders, sampleNotes)).toBe(false);
+    expect(canDropOnFolder({ kind: "folder", id: 1 }, 3, sampleFolders, sampleNotes)).toBe(false);
+    // Already at root -> root is no-op
+    expect(canDropOnFolder({ kind: "folder", id: 1 }, null, sampleFolders, sampleNotes)).toBe(
+      false,
+    );
+    // Nested folder SQLite (id=3, parent_id=2) -> root (null) or Engineering (id=1) is valid, current parent (2) is no-op
+    expect(canDropOnFolder({ kind: "folder", id: 3 }, null, sampleFolders, sampleNotes)).toBe(true);
+    expect(canDropOnFolder({ kind: "folder", id: 3 }, 1, sampleFolders, sampleNotes)).toBe(true);
+    expect(canDropOnFolder({ kind: "folder", id: 3 }, 2, sampleFolders, sampleNotes)).toBe(false);
   });
 });

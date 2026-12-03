@@ -361,3 +361,41 @@ def test_task_reorder_subset_and_validation(client: TestClient) -> None:
     # Non-existent ID -> 404
     missing = client.patch("/api/v1/tasks/reorder", json={"task_ids": [99999]})
     assert missing.status_code == 404
+
+
+def test_wbs_progress_weighted_aggregation(client: TestClient) -> None:
+    parent = client.post("/api/v1/tasks", json={"title": "Parent Progress"}).json()
+    child = client.post(
+        "/api/v1/tasks", json={"title": "Child Progress", "parent_id": parent["id"]}
+    ).json()
+    empty_task = client.post("/api/v1/tasks", json={"title": "Empty Progress"}).json()
+
+    # Parent work item: 10 days (weight 10), progress 20%
+    client.post(
+        f"/api/v1/tasks/{parent['id']}/work-items",
+        json={
+            "title": "Design",
+            "planned_start_date": "2026-07-01",
+            "planned_end_date": "2026-07-10",
+            "progress": 20,
+        },
+    )
+    # Child work item: 30 days (weight 30), progress 100%
+    client.post(
+        f"/api/v1/tasks/{child['id']}/work-items",
+        json={
+            "title": "Build",
+            "planned_start_date": "2026-07-11",
+            "planned_end_date": "2026-08-09",
+            "progress": 100,
+        },
+    )
+
+    resp = client.get("/api/v1/tasks")
+    assert resp.status_code == 200
+    tasks_by_id = {t["id"]: t for t in resp.json()}
+
+    # Parent aggregates both: (10*20 + 30*100) / 40 = 3200 / 40 = 80
+    assert tasks_by_id[parent["id"]]["progress"] == 80
+    assert tasks_by_id[child["id"]]["progress"] == 100
+    assert tasks_by_id[empty_task["id"]]["progress"] is None

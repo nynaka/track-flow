@@ -36,8 +36,8 @@ from app.schemas.transfer import (
 )
 from app.services.file_service import compute_relative_storage_path, sanitize_filename
 
-SUPPORTED_FORMAT_VERSION = "1.7"
-ACCEPTED_FORMAT_VERSIONS = {"1.0", "1.1", "1.2", "1.3", "1.4", "1.5", "1.6", "1.7"}
+SUPPORTED_FORMAT_VERSION = "1.8"
+ACCEPTED_FORMAT_VERSIONS = {"1.0", "1.1", "1.2", "1.3", "1.4", "1.5", "1.6", "1.7", "1.8"}
 
 
 def build_export_bundle(db: Session, includes_files: bool) -> ExportBundle:
@@ -78,6 +78,7 @@ def build_export_bundle(db: Session, includes_files: bool) -> ExportBundle:
                 planned_end_date=w.planned_end_date,
                 actual_start_date=w.actual_start_date,
                 actual_end_date=w.actual_end_date,
+                progress=w.progress,
                 sort_order=w.sort_order,
                 created_at=w.created_at,
                 updated_at=w.updated_at,
@@ -502,6 +503,7 @@ def execute_import_bytes(
                 planned_end_date=w.planned_end_date,
                 actual_start_date=w.actual_start_date,
                 actual_end_date=w.actual_end_date,
+                progress=w.progress,
                 sort_order=w.sort_order,
                 created_at=w.created_at or now,
                 updated_at=w.updated_at or now,

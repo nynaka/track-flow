@@ -248,6 +248,32 @@ const sanitizeSchema: NonNullable<Parameters<typeof rehypeSanitize>[0]> = {
   },
 };
 
+function rehypeOpenLinksInNewTab() {
+  return (tree: any) => {
+    visit(tree, "element", (node: any) => {
+      if (node.tagName !== "a") return;
+      const href = node.properties?.href;
+      if (typeof href !== "string") return;
+      const trimmedHref = href.trim();
+      if (!trimmedHref || trimmedHref.startsWith("#")) return;
+
+      node.properties.target = "_blank";
+      const existingRel = node.properties.rel;
+      const relTokens = Array.isArray(existingRel)
+        ? existingRel.map(String)
+        : typeof existingRel === "string"
+          ? existingRel.split(/\s+/).filter(Boolean)
+          : [];
+      for (const token of ["noopener", "noreferrer"]) {
+        if (!relTokens.includes(token)) {
+          relTokens.push(token);
+        }
+      }
+      node.properties.rel = relTokens;
+    });
+  };
+}
+
 const processor = unified()
   .use(remarkParse)
   .use(remarkGfm)
@@ -259,6 +285,7 @@ const processor = unified()
   .use(rehypeKatex)
   .use(rehypeHighlight, { ignoreMissing: true, plainText: ["mermaid"] })
   .use(rehypeSanitize, sanitizeSchema)
+  .use(rehypeOpenLinksInNewTab)
   .use(rehypeStringify);
 
 export function renderMarkdownToSafeHtml(markdown: string): string {

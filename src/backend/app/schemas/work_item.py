@@ -20,6 +20,7 @@ class WorkItemCreate(BaseModel):
     planned_end_date: date | None = None
     actual_start_date: date | None = None
     actual_end_date: date | None = None
+    progress: int = Field(default=0, ge=0, le=100)
     sort_order: int | None = None
 
     @model_validator(mode="after")
@@ -37,6 +38,7 @@ class WorkItemUpdate(BaseModel):
     planned_end_date: date | None = None
     actual_start_date: date | None = None
     actual_end_date: date | None = None
+    progress: int | None = Field(default=None, ge=0, le=100)
     sort_order: int | None = None
 
 
@@ -66,6 +68,7 @@ class WorkItemRead(BaseModel):
     planned_end_date: date | None
     actual_start_date: date | None
     actual_end_date: date | None
+    progress: int = 0
     sort_order: int
     attachment_count: int = 0
     comment_count: int = 0

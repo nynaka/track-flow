@@ -43,6 +43,7 @@ class TaskSummary(BaseModel):
     planned_end_date: date | None = None
     actual_start_date: date | None = None
     actual_end_date: date | None = None
+    progress: int | None = None
     work_item_count: int = 0
     created_at: datetime
     updated_at: datetime

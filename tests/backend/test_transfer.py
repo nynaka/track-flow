@@ -32,6 +32,7 @@ def _seed_sample_data(client: TestClient) -> dict:
             "planned_start_date": "2026-07-01",
             "planned_end_date": "2026-07-10",
             "priority": "high",
+            "progress": 65,
         },
     ).json()
     client.post(f"/api/v1/tasks/{p['id']}/comments", json={"body": "Parent comment"})
@@ -69,7 +70,7 @@ def test_export_zip_and_json_roundtrip_merge_and_replace(client: TestClient) -> 
     r_json = client.get("/api/v1/export", params={"format": "json"})
     assert r_json.status_code == 200
     payload_json = r_json.json()
-    assert payload_json["manifest"]["format_version"] == "1.7"
+    assert payload_json["manifest"]["format_version"] == "1.8"
     assert payload_json["manifest"]["counts"]["tasks"] == 2
     assert payload_json["manifest"]["counts"]["task_attachments"] == 1
     assert payload_json["manifest"]["counts"]["note_folders"] == 1
@@ -87,6 +88,7 @@ def test_export_zip_and_json_roundtrip_merge_and_replace(client: TestClient) -> 
         "Child Task": "active",
     }
     assert payload_json["data"]["work_items"][0]["priority"] == "high"
+    assert payload_json["data"]["work_items"][0]["progress"] == 65
 
     # Export ZIP
     r_zip = client.get("/api/v1/export", params={"format": "zip"})
@@ -149,6 +151,7 @@ def test_export_zip_and_json_roundtrip_merge_and_replace(client: TestClient) -> 
     child_after_replace = next(t for t in tasks_after_replace if t["title"] == "Child Task")
     child_detail = client.get(f"/api/v1/tasks/{child_after_replace['id']}").json()
     assert child_detail["work_items"][0]["priority"] == "high"
+    assert child_detail["work_items"][0]["progress"] == 65
     parent_after_replace = next(t for t in tasks_after_replace if t["title"] == "Parent Task")
     parent_detail = client.get(f"/api/v1/tasks/{parent_after_replace['id']}").json()
     assert len(parent_detail["attachments"]) == 1

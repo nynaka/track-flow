@@ -594,6 +594,7 @@ def _write_task_subtree(
                     "actual_end_date": (
                         wi.actual_end_date.isoformat() if wi.actual_end_date else None
                     ),
+                    "progress": wi.progress,
                     "sort_order": wi.sort_order,
                     "created_at": wi.created_at.isoformat(),
                     "updated_at": wi.updated_at.isoformat(),
@@ -1157,6 +1158,11 @@ def import_task_from_zip(
 
                 wi_created = _parse_iso_datetime(wi_data.get("created_at")) or now
                 wi_updated = _parse_iso_datetime(wi_data.get("updated_at")) or wi_created
+                raw_progress = wi_data.get("progress", 0)
+                try:
+                    wi_progress = max(0, min(100, int(raw_progress)))
+                except (TypeError, ValueError):
+                    wi_progress = 0
                 wi_model = WorkItem(
                     task_id=task_model.id,
                     title=str(wi_data.get("title") or "無題作業")[:255],
@@ -1166,6 +1172,7 @@ def import_task_from_zip(
                     planned_end_date=p_end,
                     actual_start_date=a_start,
                     actual_end_date=a_end,
+                    progress=wi_progress,
                     sort_order=int(wi_data.get("sort_order", wi_idx)),
                     created_at=wi_created,
                     updated_at=wi_updated,

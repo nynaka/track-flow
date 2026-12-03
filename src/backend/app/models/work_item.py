@@ -24,6 +24,10 @@ class WorkItem(Base):
             "priority IN ('highest', 'high', 'normal', 'low')",
             name="ck_work_items_priority",
         ),
+        CheckConstraint(
+            "progress >= 0 AND progress <= 100",
+            name="ck_work_items_progress",
+        ),
         Index("idx_work_items_task_id_order", "task_id", "sort_order"),
         Index("idx_work_items_priority", "priority"),
     )
@@ -43,6 +47,7 @@ class WorkItem(Base):
     planned_end_date: Mapped[date | None] = mapped_column(Date, nullable=True)
     actual_start_date: Mapped[date | None] = mapped_column(Date, nullable=True)
     actual_end_date: Mapped[date | None] = mapped_column(Date, nullable=True)
+    progress: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     sort_order: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=utcnow

@@ -68,6 +68,7 @@ def create_work_item(db: Session, task_id: int, payload: WorkItemCreate) -> Work
         )
         sort_order = int(max_order) + 1
 
+    initial_progress = 100 if payload.actual_end_date is not None else payload.progress
     item = WorkItem(
         task_id=task_id,
         title=payload.title,
@@ -77,6 +78,7 @@ def create_work_item(db: Session, task_id: int, payload: WorkItemCreate) -> Work
         planned_end_date=payload.planned_end_date,
         actual_start_date=payload.actual_start_date,
         actual_end_date=payload.actual_end_date,
+        progress=initial_progress,
         sort_order=sort_order,
     )
     db.add(item)
@@ -105,7 +107,14 @@ def update_work_item(db: Session, item_id: int, payload: WorkItemUpdate) -> Work
             if value is not None:
                 item.priority = Priority(value).value
             continue
+        if field == "progress":
+            if value is not None:
+                item.progress = int(value)
+            continue
         setattr(item, field, value)
+
+    if item.actual_end_date is not None:
+        item.progress = 100
 
     db.commit()
     return serialize_work_item_detail(_load_work_item(db, item_id))
