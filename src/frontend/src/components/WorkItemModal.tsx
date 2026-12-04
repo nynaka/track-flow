@@ -1,8 +1,9 @@
 import { Download, Link2, Paperclip, Trash2, Upload, X } from "lucide-react";
 import { useEffect, useState } from "react";
 import { api, ApiError } from "../api/client";
-import type { Priority, StoredFile, WorkItemDetail } from "../types/api";
+import type { CommentTag, Priority, StoredFile, WorkItemDetail } from "../types/api";
 import { PRIORITIES, getPriorityLabel } from "../utils/priority";
+import { CommentTagBadges, CommentTagSelector } from "./CommentTagSelector";
 import { MarkdownEditor } from "./MarkdownEditor";
 import { MarkdownView } from "./MarkdownView";
 
@@ -36,8 +37,10 @@ export function WorkItemModal({ item, onClose, onUpdated }: WorkItemModalProps) 
 
   // Comments
   const [newComment, setNewComment] = useState("");
+  const [newCommentTags, setNewCommentTags] = useState<CommentTag[]>([]);
   const [editingCommentId, setEditingCommentId] = useState<number | null>(null);
   const [editingCommentBody, setEditingCommentBody] = useState("");
+  const [editingCommentTags, setEditingCommentTags] = useState<CommentTag[]>([]);
 
   useEffect(() => {
     setTitle(item.title);
@@ -122,8 +125,9 @@ export function WorkItemModal({ item, onClose, onUpdated }: WorkItemModalProps) 
     if (!newComment.trim()) return;
     setError(null);
     try {
-      await api.createWorkItemComment(item.id, newComment);
+      await api.createWorkItemComment(item.id, newComment, newCommentTags);
       setNewComment("");
+      setNewCommentTags([]);
       await onUpdated();
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "コメント投稿に失敗しました。");
@@ -470,6 +474,11 @@ export function WorkItemModal({ item, onClose, onUpdated }: WorkItemModalProps) 
                 <div key={c.id} className="rounded-xl border border-slate-200 p-3">
                   {editingCommentId === c.id ? (
                     <div className="space-y-2">
+                      <CommentTagSelector
+                        selected={editingCommentTags}
+                        onChange={setEditingCommentTags}
+                        compact
+                      />
                       <MarkdownEditor value={editingCommentBody} onChange={setEditingCommentBody} rows={3} />
                       <div className="flex justify-end gap-2">
                         <button
@@ -482,7 +491,11 @@ export function WorkItemModal({ item, onClose, onUpdated }: WorkItemModalProps) 
                         <button
                           type="button"
                           onClick={async () => {
-                            await api.updateWorkItemComment(c.id, editingCommentBody);
+                            await api.updateWorkItemComment(
+                              c.id,
+                              editingCommentBody,
+                              editingCommentTags,
+                            );
                             setEditingCommentId(null);
                             await onUpdated();
                           }}
@@ -494,6 +507,11 @@ export function WorkItemModal({ item, onClose, onUpdated }: WorkItemModalProps) 
                     </div>
                   ) : (
                     <>
+                      {c.tags && c.tags.length > 0 && (
+                        <div className="mb-2">
+                          <CommentTagBadges tags={c.tags} />
+                        </div>
+                      )}
                       <MarkdownView content={c.body} />
                       <div className="mt-2 flex items-center justify-between text-xs text-slate-400">
                         <span>{new Date(c.updated_at).toLocaleString("ja-JP")}</span>
@@ -503,6 +521,7 @@ export function WorkItemModal({ item, onClose, onUpdated }: WorkItemModalProps) 
                             onClick={() => {
                               setEditingCommentId(c.id);
                               setEditingCommentBody(c.body);
+                              setEditingCommentTags(c.tags ?? []);
                             }}
                             className="text-slate-600 hover:text-blue-600"
                           >
@@ -527,6 +546,11 @@ export function WorkItemModal({ item, onClose, onUpdated }: WorkItemModalProps) 
             </div>
 
             <div className="space-y-2 pt-2">
+              <CommentTagSelector
+                selected={newCommentTags}
+                onChange={setNewCommentTags}
+                compact
+              />
               <MarkdownEditor
                 label="新規コメント"
                 value={newComment}

@@ -1,9 +1,13 @@
 from datetime import date, datetime
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field, model_validator
 
+from app.models.comment import CommentTag
 from app.models.ledger import (
+    ActionTarget,
+    ChecklistPhase,
+    CommentSourceType,
     LessonCategory,
     LessonType,
     RetrospectiveFramework,
@@ -62,6 +66,7 @@ class ExportTaskCommentRecord(BaseModel):
     id: int
     task_id: int
     body: str = Field(min_length=1)
+    tags: list[CommentTag] = Field(default_factory=list)
     created_at: datetime | None = None
     updated_at: datetime | None = None
 
@@ -70,6 +75,7 @@ class ExportWorkItemCommentRecord(BaseModel):
     id: int
     work_item_id: int
     body: str = Field(min_length=1)
+    tags: list[CommentTag] = Field(default_factory=list)
     created_at: datetime | None = None
     updated_at: datetime | None = None
 
@@ -121,24 +127,40 @@ class ExportNoteRecord(BaseModel):
     updated_at: datetime | None = None
 
 
-class ExportRetrospectiveTemplateRecord(BaseModel):
+class ExportRetrospectiveRecord(BaseModel):
     id: int
-    name: str = Field(min_length=1, max_length=255)
-    framework: RetrospectiveFramework = RetrospectiveFramework.KPT
+    task_id: int | None = None
+    template_id: int | None = None  # Deprecated (1.9 backward compatibility)
+    title: str = Field(min_length=1, max_length=255)
+    framework: RetrospectiveFramework = RetrospectiveFramework.KPTA
     content: str = ""
-    is_default: bool = False
+    retrospective_date: date | None = None
     created_at: datetime | None = None
     updated_at: datetime | None = None
 
 
-class ExportRetrospectiveRecord(BaseModel):
+class ExportRetrospectiveCommentCheckRecord(BaseModel):
     id: int
-    task_id: int | None = None
-    template_id: int | None = None
+    retrospective_id: int
+    comment_type: CommentSourceType
+    comment_id: int
+    created_at: datetime | None = None
+
+
+class ExportRetrospectiveActionRecord(BaseModel):
+    id: int
+    retrospective_id: int
     title: str = Field(min_length=1, max_length=255)
-    framework: RetrospectiveFramework = RetrospectiveFramework.KPT
-    content: str = ""
-    retrospective_date: date | None = None
+    description: str = ""
+    targets: list[ActionTarget] = Field(default_factory=list)
+    lesson_registered: bool = False
+    risk_registered: bool = False
+    checklist_registered: bool = False
+    note_reflected: bool = False
+    is_completed: bool = False
+    lesson_id: int | None = None
+    risk_id: int | None = None
+    checklist_item_id: int | None = None
     created_at: datetime | None = None
     updated_at: datetime | None = None
 
@@ -172,6 +194,18 @@ class ExportRiskRecord(BaseModel):
     updated_at: datetime | None = None
 
 
+class ExportChecklistItemRecord(BaseModel):
+    id: int
+    phase: ChecklistPhase = ChecklistPhase.REQUIREMENTS
+    title: str = Field(min_length=1, max_length=255)
+    description: str = ""
+    task_id: int | None = None
+    retrospective_id: int | None = None
+    sort_order: int = 0
+    created_at: datetime | None = None
+    updated_at: datetime | None = None
+
+
 class ExportCounts(BaseModel):
     tasks: int = 0
     work_items: int = 0
@@ -182,14 +216,16 @@ class ExportCounts(BaseModel):
     task_attachments: int = 0
     note_folders: int = 0
     notes: int = 0
-    retrospective_templates: int = 0
     retrospectives: int = 0
+    retrospective_actions: int = 0
+    retrospective_comment_checks: int = 0
     lessons_learned: int = 0
     risks: int = 0
+    checklist_items: int = 0
 
 
 class ExportManifest(BaseModel):
-    format_version: str = "1.9"
+    format_version: str = "2.1"
     app: str = "track-flow"
     exported_at: datetime | None = None
     includes_files: bool = False
@@ -206,10 +242,14 @@ class ExportData(BaseModel):
     task_attachments: list[ExportTaskAttachmentRecord] = []
     note_folders: list[ExportNoteFolderRecord] = []
     notes: list[ExportNoteRecord] = []
-    retrospective_templates: list[ExportRetrospectiveTemplateRecord] = []
+    # Deprecated 1.9 field accepted and ignored for backward compatibility
+    retrospective_templates: list[dict[str, Any]] = []
     retrospectives: list[ExportRetrospectiveRecord] = []
+    retrospective_actions: list[ExportRetrospectiveActionRecord] = []
+    retrospective_comment_checks: list[ExportRetrospectiveCommentCheckRecord] = []
     lessons_learned: list[ExportLessonLearnedRecord] = []
     risks: list[ExportRiskRecord] = []
+    checklist_items: list[ExportChecklistItemRecord] = []
 
 
 class ExportBundle(BaseModel):

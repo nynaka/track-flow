@@ -5,7 +5,7 @@ from sqlalchemy.orm import Session, selectinload
 
 from app.models.comment import TaskComment, WorkItemComment
 from app.models.file import StoredFile, TaskAttachment, WorkItemAttachment
-from app.models.ledger import LessonLearned, Retrospective, Risk
+from app.models.ledger import ChecklistItem, LessonLearned, Retrospective, Risk
 from app.models.note import Note
 from app.models.task import ArchiveState, Task
 from app.models.work_item import WorkItem
@@ -257,18 +257,27 @@ def search_texts(
 
     if SearchEntityType.RETROSPECTIVE in selected_types:
         retrospectives = db.scalars(
-            select(Retrospective).options(selectinload(Retrospective.task))
+            select(Retrospective).options(
+                selectinload(Retrospective.task),
+                selectinload(Retrospective.actions),
+            )
         ).all()
         for retro in retrospectives:
-            if _matches_tokens(tokens, retro.title, retro.content):
+            action_texts = [f"{a.title}\n{a.description}" for a in retro.actions]
+            combined = "\n".join(p for p in [retro.content, *action_texts] if p)
+            if _matches_tokens(tokens, retro.title, retro.content, *action_texts):
                 results.append(
                     SearchResultItem(
                         entity_type=SearchEntityType.RETROSPECTIVE,
                         entity_id=retro.id,
                         title=retro.title,
-                        text=retro.content,
+                        text=combined,
                         timestamp=_normalize_utc(retro.updated_at),
-                        link=f"/ledgers?tab=retrospectives&id={retro.id}",
+                        link=(
+                            f"/ledgers?tab=retrospectives&taskId={retro.task_id}"
+                            if retro.task_id is not None
+                            else f"/ledgers?tab=retrospectives&id={retro.id}"
+                        ),
                         task_id=retro.task_id,
                         task_title=retro.task.title if retro.task else None,
                     )
@@ -317,6 +326,25 @@ def search_texts(
                         link=f"/ledgers?tab=risks&id={risk.id}",
                         task_id=risk.task_id,
                         task_title=risk.task.title if risk.task else None,
+                    )
+                )
+
+    if SearchEntityType.CHECKLIST in selected_types:
+        checklists = db.scalars(
+            select(ChecklistItem).options(selectinload(ChecklistItem.task))
+        ).all()
+        for ci in checklists:
+            if _matches_tokens(tokens, ci.title, ci.description):
+                results.append(
+                    SearchResultItem(
+                        entity_type=SearchEntityType.CHECKLIST,
+                        entity_id=ci.id,
+                        title=ci.title,
+                        text=ci.description,
+                        timestamp=_normalize_utc(ci.updated_at),
+                        link=f"/ledgers?tab=checklists&id={ci.id}",
+                        task_id=ci.task_id,
+                        task_title=ci.task.title if ci.task else None,
                     )
                 )
 

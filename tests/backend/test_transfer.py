@@ -70,7 +70,7 @@ def test_export_zip_and_json_roundtrip_merge_and_replace(client: TestClient) -> 
     r_json = client.get("/api/v1/export", params={"format": "json"})
     assert r_json.status_code == 200
     payload_json = r_json.json()
-    assert payload_json["manifest"]["format_version"] == "1.9"
+    assert payload_json["manifest"]["format_version"] == "2.1"
     assert payload_json["manifest"]["counts"]["tasks"] == 2
     assert payload_json["manifest"]["counts"]["task_attachments"] == 1
     assert payload_json["manifest"]["counts"]["note_folders"] == 1

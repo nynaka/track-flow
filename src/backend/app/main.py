@@ -10,11 +10,13 @@ from app.core.config import Settings, get_settings
 from app.core.database import Base, init_engine
 from app.core.exceptions import register_exception_handlers
 from app.models import (  # noqa: F401
+    ChecklistItem,
     LessonLearned,
     Note,
     NoteFolder,
     Retrospective,
-    RetrospectiveTemplate,
+    RetrospectiveAction,
+    RetrospectiveCommentCheck,
     Risk,
     StoredFile,
     Task,

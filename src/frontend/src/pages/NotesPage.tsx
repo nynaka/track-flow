@@ -1,4 +1,5 @@
 import {
+  CheckCircle2,
   ChevronDown,
   ChevronRight,
   Download,
@@ -8,6 +9,7 @@ import {
   FolderOpen,
   FolderPlus,
   GripVertical,
+  Inbox,
   Pencil,
   Save,
   Search,
@@ -15,11 +17,11 @@ import {
   X,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useSearchParams } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import { api, ApiError } from "../api/client";
 import { MarkdownEditor } from "../components/MarkdownEditor";
 import { MarkdownView } from "../components/MarkdownView";
-import type { NoteDetail, NoteFolder, NoteSummary } from "../types/api";
+import type { NoteDetail, NoteFolder, NoteSummary, RetrospectiveAction } from "../types/api";
 import {
   DEFAULT_SIDEBAR_WIDTH,
   MAX_SIDEBAR_WIDTH,
@@ -108,6 +110,37 @@ export function NotesPage() {
   const [sidebarWidth, setSidebarWidth] = useState<number>(loadInitialSidebarWidth);
   const [isResizing, setIsResizing] = useState(false);
   const containerRef = useRef<HTMLDivElement>(null);
+
+  // Knowledge action candidates for notes (manual reflection)
+  const [noteCandidates, setNoteCandidates] = useState<RetrospectiveAction[]>([]);
+  const [showCandidates, setShowCandidates] = useState(true);
+
+  const loadNoteCandidates = useCallback(async () => {
+    try {
+      const items = await api.listActionCandidates({
+        target: "knowledge",
+        include_completed: false,
+      });
+      setNoteCandidates(items);
+    } catch {
+      // Optional panel; keep notes page usable even if ledger endpoint is unavailable
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadNoteCandidates();
+  }, [loadNoteCandidates]);
+
+  const handleMarkCandidateReflected = async (action: RetrospectiveAction) => {
+    setError(null);
+    try {
+      await api.updateRetrospectiveActionFlags(action.id, { note_reflected: true });
+      setStatusMessage(`「${action.title}」をノート反映済みにしました。`);
+      await loadNoteCandidates();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "反映済みフラグの更新に失敗しました。");
+    }
+  };
 
   const loadTree = useCallback(async () => {
     setError(null);
@@ -753,6 +786,77 @@ export function NotesPage() {
             <X className="h-4 w-4" aria-hidden="true" />
           </button>
         </div>
+      )}
+
+      {/* Knowledge Action Candidates for Notes */}
+      {noteCandidates.length > 0 && (
+        <section
+          aria-label="ノート登録候補"
+          className="rounded-xl border border-purple-200 bg-purple-50/50 p-4 space-y-3"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Inbox className="h-4 w-4 text-purple-600" aria-hidden="true" />
+              <h2 className="text-sm font-bold text-slate-900">
+                ノート登録候補（振り返り Knowledge Action: {noteCandidates.length} 件）
+              </h2>
+              <span className="text-xs text-slate-500">
+                手動でノートへ反映後、「反映済みにする」を押すと候補から非表示になります
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowCandidates((prev) => !prev)}
+              className="text-xs font-medium text-purple-700 hover:underline"
+            >
+              {showCandidates ? "折りたたむ" : "展開する"}
+            </button>
+          </div>
+
+          {showCandidates && (
+            <div className="grid grid-cols-1 gap-2.5 md:grid-cols-2 lg:grid-cols-3">
+              {noteCandidates.map((cand) => (
+                <article
+                  key={cand.id}
+                  className="rounded-lg border border-purple-200 bg-white p-3 space-y-2 shadow-2xs"
+                >
+                  <div className="space-y-1">
+                    <div className="flex flex-wrap items-center justify-between gap-1 text-[11px] text-slate-500">
+                      {cand.task_id && cand.task_title ? (
+                        <Link
+                          to={`/ledgers?tab=retrospectives&taskId=${cand.task_id}`}
+                          className="truncate text-purple-700 hover:underline"
+                        >
+                          タスク: {cand.task_title}
+                        </Link>
+                      ) : (
+                        <span className="truncate">{cand.retrospective_title}</span>
+                      )}
+                    </div>
+                    <h3 className="text-sm font-semibold text-slate-900">{cand.title}</h3>
+                  </div>
+
+                  {cand.description.trim() && (
+                    <div className="max-h-28 overflow-y-auto rounded bg-slate-50 px-2.5 py-1.5 text-xs">
+                      <MarkdownView content={cand.description} />
+                    </div>
+                  )}
+
+                  <div className="flex justify-end pt-1">
+                    <button
+                      type="button"
+                      onClick={() => void handleMarkCandidateReflected(cand)}
+                      className="inline-flex items-center gap-1 rounded-md bg-purple-600 px-2.5 py-1 text-xs font-medium text-white hover:bg-purple-700"
+                    >
+                      <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
+                      反映済みにする
+                    </button>
+                  </div>
+                </article>
+              ))}
+            </div>
+          )}
+        </section>
       )}
 
       {/* Split Pane Workspace */}

@@ -67,6 +67,11 @@ export const SEARCH_ENTITY_META: readonly SearchEntityMeta[] = [
     label: "リスク管理",
     badgeClass: "border-rose-200 bg-rose-50 text-rose-700",
   },
+  {
+    type: "checklist",
+    label: "チェックリスト",
+    badgeClass: "border-violet-200 bg-violet-50 text-violet-700",
+  },
 ];
 
 const ENTITY_META_MAP: Record<SearchEntityType, SearchEntityMeta> = Object.fromEntries(

@@ -762,21 +762,27 @@ FastAPI の例外ハンドラで一貫した JSON 形式を返す：
 
 ---
 
-## 13. 管理台帳モジュール設計（振り返り・教訓・リスク）
+## 13. 管理台帳モジュール設計（コメントタグ・タスク別 KPTA 振り返り・教訓・リスク・チェックリスト）
 
-- **データモデル（`app/models/ledger.py`, マイグレーション `0010_add_ledgers`）**:
-  - `retrospective_templates`（`id`, `name`, `framework`, `content`, `is_default`, `created_at`, `updated_at`）
-  - `retrospectives`（`id`, `task_id` FK `SET NULL`, `template_id` FK `SET NULL`, `title`, `framework`, `content`, `retrospective_date`, `created_at`, `updated_at`）
-  - `lessons_learned`（`id`, `task_id` FK `SET NULL`, `retrospective_id` FK `SET NULL`, `title`, `category`, `lesson_type`, `situation`, `root_cause`, `countermeasure`, `created_at`, `updated_at`）
-  - `risks`（`id`, `task_id` FK `SET NULL`, `title`, `description`, `probability`, `impact`, `status`, `mitigation_plan`, `contingency_plan`, `due_date`, `created_at`, `updated_at`）
+- **データモデル（`app/models/comment.py`, `app/models/ledger.py`, マイグレーション `0010_add_ledgers`, `0011_kpta_tags_checklists`, `0012_add_action_completed`）**:
+  - `task_comments.tags` / `work_item_comments.tags`: JSON 配列テキスト（デフォルト `'[]'`、`keep` / `problem` / `try` / `knowledge` の複数選択）。
+  - `retrospectives`: `UNIQUE(task_id)` により 1 タスクにつき 1 振り返りを保証（`retrospective_templates` と `template_id` は `0011` で廃止）。
+  - `retrospective_comment_checks`: 振り返りごとのコメント処理済みチェック（`retrospective_id`, `comment_type`, `comment_id` のユニーク制約）。子孫タスクのチェック状態を親タスクの振り返りボードに反映する。
+  - `retrospective_actions`: 振り返りの Action 項目（`title`, `description`, `targets`（`lesson` / `risk` / `checklist` / `knowledge` 複数選択）、各登録済み／反映済みフラグ `lesson_registered` / `risk_registered` / `checklist_registered` / `note_reflected`、処理済みフラグ `is_completed`、および参照先 ID `lesson_id` / `risk_id` / `checklist_item_id`）。
+  - `lessons_learned`: 教訓台帳テーブル。
+  - `risks`: リスク管理台帳テーブル。
+  - `checklist_items`: 8 フェーズ（`requirements`, `basic_design`, `detailed_design`, `implementation_original`, `implementation_ai`, `automated_test`, `manual_test`, `integration_acceptance_test`）別のチェックリスト台帳テーブル。
 - **API（`app/api/ledgers.py`, `app/services/ledger_service.py`）**:
-  - `/api/v1/ledgers/retrospective-templates`（CRUD + `POST /seed-defaults`）
-  - `/api/v1/ledgers/retrospectives`（CRUD + `task_id` / `framework` / `q` フィルタ、テンプレート自動適用）
-  - `/api/v1/ledgers/lessons`（CRUD + `task_id` / `retrospective_id` / `lesson_type` / `category` / `q` フィルタ）
-  - `/api/v1/ledgers/risks`（CRUD + `task_id` / `status` / `probability` / `impact` / `q` フィルタ）
-- **フロントエンド（`pages/LedgersPage.tsx`, `utils/ledger.ts`, `pages/TaskDetailPage.tsx`）**:
-  - `/ledgers?tab=retrospectives|lessons|risks&id=<id>` で 3 つの独立した台帳タブと直接リンクをサポート。
-  - タスク詳細画面に任意実施の「振り返り（KPT / KPTA）」セクションを配置し、ひな形選択による即時作成・台帳リンクを提供。
+  - `/api/v1/ledgers/tasks/{task_id}/retrospective`（`GET`: ボード取得、`POST`: 未作成時は初期作成して取得。全子孫タスク＋配下作業項目のタグ付きコメントを集約し、自タスクおよび子孫タスクの処理済みチェック状態を返却）
+  - `/api/v1/ledgers/retrospectives/{retrospective_id}/comment-checks`（`PUT`: コメント処理済みチェック ON/OFF）
+  - `/api/v1/ledgers/retrospectives/{retrospective_id}/actions`・`/api/v1/ledgers/retrospective-actions/{action_id}`・`/flags`（Action CRUD・フラグ手動更新）
+  - `/api/v1/ledgers/action-candidates?target=lesson|risk|checklist|knowledge&include_completed=false`（各台帳・ノート向け登録項目候補一覧）
+  - `/api/v1/ledgers/lessons`・`/risks`・`/checklists`（各台帳 CRUD、`source_action_id` 指定時に元 Action の登録済みフラグを自動設定）
+- **フロントエンド（`components/CommentTagSelector.tsx`, `components/RetrospectiveKanbanTab.tsx`, `components/ActionCandidatesPanel.tsx`, `pages/LedgersPage.tsx`, `pages/NotesPage.tsx`, `pages/TaskDetailPage.tsx`, `components/WorkItemModal.tsx`）**:
+  - タスク詳細・作業項目モーダルのコメント作成／編集に複数タグ選択 UI とバッジ表示を提供。
+  - `/ledgers?tab=retrospectives|lessons|risks|checklists` で 4 タブ構成を提供。振り返りタブは 5 カラム（Keep / Problem / Try / Knowledge / Action）のカンバンボード形式で、各カードに処理済みチェックボックスを備え、デフォルトで未処理項目を表示しつつ種別（カラム）ごとに未処理／処理済みを独立して切り替えられる（自タスク・子タスク処理済みコメントも背景色とバッジで識別可能）。また Keep / Problem / Try / Knowledge の各カードから分類（複数可）を選んで「そのままコピー」または「編集してコピー」で Action へ直接転記できる。
+  - 教訓・リスク管理・チェックリスト各タブ上部に `ActionCandidatesPanel` を配置し、候補からの登録および通常の新規登録の両方を提供。
+  - ノート画面（`/notes`）上部に未反映の Knowledge Action 候補一覧を表示し、手動でノートへ反映後に「反映済みにする」ボタンで非表示化する。
 - **横断連携**:
-  - `search_service.py` に `retrospective` / `lesson` / `risk` を追加。
-  - `transfer_service.py` の `SUPPORTED_FORMAT_VERSION` を `"1.9"` に更新し、全 4 テーブルの ID リマッピング付きエクスポート／インポート（旧バージョン後方互換）に対応。
+  - `search_service.py` に `checklist` を追加し、`retrospective` の検索対象に Action 本文を含める。
+  - `transfer_service.py` の `SUPPORTED_FORMAT_VERSION` を `"2.1"` に更新し、コメントタグ・コメントチェック・Action（`is_completed` 含む）・チェックリストを含む全データのエクスポート／インポートおよび旧 `"1.0"`〜`"2.0"` バックアップの後方互換インポートを維持する。

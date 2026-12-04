@@ -21,6 +21,7 @@ def create_task_comment(db: Session, task_id: int, payload: CommentCreate) -> Ta
             details={"task_id": task_id},
         )
     comment = TaskComment(task_id=task_id, body=payload.body)
+    comment.tags = payload.tags
     db.add(comment)
     db.commit()
     db.refresh(comment)
@@ -36,7 +37,11 @@ def update_task_comment(db: Session, comment_id: int, payload: CommentUpdate) ->
             message="指定されたコメントが見つかりません。",
             details={"comment_id": comment_id},
         )
-    comment.body = payload.body
+    data = payload.model_dump(exclude_unset=True)
+    if "body" in data and data["body"] is not None:
+        comment.body = data["body"]
+    if "tags" in data and data["tags"] is not None:
+        comment.tags = payload.tags
     db.commit()
     db.refresh(comment)
     return TaskCommentRead.model_validate(comment)
@@ -66,6 +71,7 @@ def create_work_item_comment(
             details={"work_item_id": work_item_id},
         )
     comment = WorkItemComment(work_item_id=work_item_id, body=payload.body)
+    comment.tags = payload.tags
     db.add(comment)
     db.commit()
     db.refresh(comment)
@@ -83,7 +89,11 @@ def update_work_item_comment(
             message="指定されたコメントが見つかりません。",
             details={"comment_id": comment_id},
         )
-    comment.body = payload.body
+    data = payload.model_dump(exclude_unset=True)
+    if "body" in data and data["body"] is not None:
+        comment.body = data["body"]
+    if "tags" in data and data["tags"] is not None:
+        comment.tags = payload.tags
     db.commit()
     db.refresh(comment)
     return WorkItemCommentRead.model_validate(comment)

@@ -1,10 +1,112 @@
 import type {
+  ActionTarget,
+  ChecklistPhase,
+  CommentTag,
+  KptCommentItem,
   LessonCategory,
   LessonType,
   RetrospectiveFramework,
   RiskLevel,
   RiskStatus,
 } from "../types/api";
+
+export const COMMENT_TAG_ORDER: readonly CommentTag[] = ["keep", "problem", "try", "knowledge"];
+
+export const COMMENT_TAG_LABELS: Record<CommentTag, string> = {
+  keep: "Keep",
+  problem: "Problem",
+  try: "Try",
+  knowledge: "Knowledge",
+};
+
+export const COMMENT_TAG_DESCRIPTIONS: Record<CommentTag, string> = {
+  keep: "良かったこと、続けること",
+  problem: "問題・課題",
+  try: "次に試すこと",
+  knowledge: "知見、学んだこと",
+};
+
+export const COMMENT_TAG_BADGE_CLASSES: Record<CommentTag, string> = {
+  keep: "border-emerald-200 bg-emerald-50 text-emerald-700",
+  problem: "border-rose-200 bg-rose-50 text-rose-700",
+  try: "border-sky-200 bg-sky-50 text-sky-700",
+  knowledge: "border-purple-200 bg-purple-50 text-purple-700",
+};
+
+export const COMMENT_TAG_ACTIVE_BUTTON_CLASSES: Record<CommentTag, string> = {
+  keep: "border-emerald-500 bg-emerald-600 text-white",
+  problem: "border-rose-500 bg-rose-600 text-white",
+  try: "border-sky-500 bg-sky-600 text-white",
+  knowledge: "border-purple-500 bg-purple-600 text-white",
+};
+
+export const COMMENT_TAG_COLUMN_HEADER_CLASSES: Record<CommentTag, string> = {
+  keep: "border-t-4 border-t-emerald-500 bg-emerald-50/50",
+  problem: "border-t-4 border-t-rose-500 bg-rose-50/50",
+  try: "border-t-4 border-t-sky-500 bg-sky-50/50",
+  knowledge: "border-t-4 border-t-purple-500 bg-purple-50/50",
+};
+
+export const ACTION_TARGET_ORDER: readonly ActionTarget[] = [
+  "lesson",
+  "risk",
+  "checklist",
+  "knowledge",
+];
+
+export const ACTION_TARGET_LABELS: Record<ActionTarget, string> = {
+  lesson: "教訓",
+  risk: "リスク管理",
+  checklist: "チェックリスト",
+  knowledge: "Knowledge（ノート）",
+};
+
+export const ACTION_TARGET_BADGE_CLASSES: Record<ActionTarget, string> = {
+  lesson: "border-lime-200 bg-lime-50 text-lime-800",
+  risk: "border-rose-200 bg-rose-50 text-rose-700",
+  checklist: "border-violet-200 bg-violet-50 text-violet-700",
+  knowledge: "border-purple-200 bg-purple-50 text-purple-700",
+};
+
+export const ACTION_TARGET_ACTIVE_BUTTON_CLASSES: Record<ActionTarget, string> = {
+  lesson: "border-lime-600 bg-lime-600 text-white",
+  risk: "border-rose-600 bg-rose-600 text-white",
+  checklist: "border-violet-600 bg-violet-600 text-white",
+  knowledge: "border-purple-600 bg-purple-600 text-white",
+};
+
+export const CHECKLIST_PHASE_ORDER: readonly ChecklistPhase[] = [
+  "requirements",
+  "basic_design",
+  "detailed_design",
+  "implementation_original",
+  "implementation_ai",
+  "automated_test",
+  "manual_test",
+  "integration_acceptance_test",
+];
+
+export const CHECKLIST_PHASE_LABELS: Record<ChecklistPhase, string> = {
+  requirements: "要件定義",
+  basic_design: "基本設計",
+  detailed_design: "詳細設計",
+  implementation_original: "製造(オリジナル)",
+  implementation_ai: "製造(AIで生成)",
+  automated_test: "自動テスト",
+  manual_test: "手動テスト",
+  integration_acceptance_test: "総合・受入テスト",
+};
+
+export const CHECKLIST_PHASE_BADGE_CLASSES: Record<ChecklistPhase, string> = {
+  requirements: "border-sky-200 bg-sky-50 text-sky-800",
+  basic_design: "border-blue-200 bg-blue-50 text-blue-800",
+  detailed_design: "border-indigo-200 bg-indigo-50 text-indigo-800",
+  implementation_original: "border-emerald-200 bg-emerald-50 text-emerald-800",
+  implementation_ai: "border-purple-200 bg-purple-50 text-purple-800",
+  automated_test: "border-teal-200 bg-teal-50 text-teal-800",
+  manual_test: "border-amber-200 bg-amber-50 text-amber-800",
+  integration_acceptance_test: "border-rose-200 bg-rose-50 text-rose-800",
+};
 
 export const RETRO_FRAMEWORK_LABELS: Record<RetrospectiveFramework, string> = {
   kpt: "KPT",
@@ -92,6 +194,60 @@ export function computeRiskSeverity(probability: RiskLevel, impact: RiskLevel): 
     label: "軽微",
     badgeClass: "border-emerald-200 bg-emerald-50 text-emerald-700",
   };
+}
+
+export function toggleOrderedSelection<T extends string>(
+  current: readonly T[],
+  target: T,
+  order: readonly T[],
+): T[] {
+  const set = new Set(current);
+  if (set.has(target)) {
+    set.delete(target);
+  } else {
+    set.add(target);
+  }
+  return order.filter((item) => set.has(item));
+}
+
+export function groupKptCommentsByTag(
+  comments: readonly KptCommentItem[],
+): Record<CommentTag, KptCommentItem[]> {
+  const grouped: Record<CommentTag, KptCommentItem[]> = {
+    keep: [],
+    problem: [],
+    try: [],
+    knowledge: [],
+  };
+  for (const comment of comments) {
+    for (const tag of comment.tags) {
+      grouped[tag].push(comment);
+    }
+  }
+  return grouped;
+}
+
+export function deriveActionTitleFromComment(body: string, maxLength = 120): string {
+  const lines = body
+    .replace(/\r\n/g, "\n")
+    .split("\n")
+    .map((line) =>
+      line
+        .trim()
+        .replace(/^#+\s*/, "")
+        .replace(/^[-*+]\s*(\[[ xX]\]\s*)?/, "")
+        .replace(/^>\s*/, "")
+        .trim(),
+    )
+    .filter(Boolean);
+  const first = lines[0] ?? "振り返りアクション";
+  if (first.length <= maxLength) return first;
+  return `${first.slice(0, maxLength - 1)}…`;
+}
+
+export function defaultActionTargetsForTag(tag: CommentTag): ActionTarget[] {
+  if (tag === "knowledge") return ["knowledge"];
+  return ["lesson"];
 }
 
 export function todayIsoDate(): string {

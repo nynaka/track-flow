@@ -3,6 +3,8 @@ from sqlalchemy.orm import Session
 
 from app.core.database import get_db
 from app.models.ledger import (
+    ActionTarget,
+    ChecklistPhase,
     LessonCategory,
     LessonType,
     RetrospectiveFramework,
@@ -10,18 +12,25 @@ from app.models.ledger import (
     RiskStatus,
 )
 from app.schemas.ledger import (
+    ChecklistItemCreate,
+    ChecklistItemRead,
+    ChecklistItemUpdate,
     LessonLearnedCreate,
     LessonLearnedRead,
     LessonLearnedUpdate,
+    RetrospectiveActionCreate,
+    RetrospectiveActionFlagsUpdate,
+    RetrospectiveActionRead,
+    RetrospectiveActionUpdate,
+    RetrospectiveCommentCheckRead,
+    RetrospectiveCommentCheckToggle,
     RetrospectiveCreate,
     RetrospectiveRead,
-    RetrospectiveTemplateCreate,
-    RetrospectiveTemplateRead,
-    RetrospectiveTemplateUpdate,
     RetrospectiveUpdate,
     RiskCreate,
     RiskRead,
     RiskUpdate,
+    TaskRetrospectiveBoardRead,
 )
 from app.services import ledger_service
 
@@ -29,71 +38,7 @@ router = APIRouter(prefix="/ledgers", tags=["ledgers"])
 
 
 # ---------------------------------------------------------------------------
-# Retrospective Templates
-# ---------------------------------------------------------------------------
-@router.get(
-    "/retrospective-templates",
-    response_model=list[RetrospectiveTemplateRead],
-    summary="振り返りひな形一覧取得",
-)
-def list_retrospective_templates(db: Session = Depends(get_db)) -> list[RetrospectiveTemplateRead]:
-    rows = ledger_service.list_retrospective_templates(db)
-    return [RetrospectiveTemplateRead.model_validate(r) for r in rows]
-
-
-@router.post(
-    "/retrospective-templates",
-    response_model=RetrospectiveTemplateRead,
-    status_code=status.HTTP_201_CREATED,
-    summary="振り返りひな形作成",
-)
-def create_retrospective_template(
-    payload: RetrospectiveTemplateCreate,
-    db: Session = Depends(get_db),
-) -> RetrospectiveTemplateRead:
-    row = ledger_service.create_retrospective_template(db, payload)
-    return RetrospectiveTemplateRead.model_validate(row)
-
-
-@router.post(
-    "/retrospective-templates/seed-defaults",
-    response_model=list[RetrospectiveTemplateRead],
-    status_code=status.HTTP_201_CREATED,
-    summary="標準振り返りひな形（KPT/KPTA）を一括登録",
-)
-def seed_default_templates(db: Session = Depends(get_db)) -> list[RetrospectiveTemplateRead]:
-    rows = ledger_service.seed_default_templates(db)
-    return [RetrospectiveTemplateRead.model_validate(r) for r in rows]
-
-
-@router.patch(
-    "/retrospective-templates/{template_id}",
-    response_model=RetrospectiveTemplateRead,
-    summary="振り返りひな形更新",
-)
-def update_retrospective_template(
-    template_id: int,
-    payload: RetrospectiveTemplateUpdate,
-    db: Session = Depends(get_db),
-) -> RetrospectiveTemplateRead:
-    row = ledger_service.update_retrospective_template(db, template_id, payload)
-    return RetrospectiveTemplateRead.model_validate(row)
-
-
-@router.delete(
-    "/retrospective-templates/{template_id}",
-    status_code=status.HTTP_204_NO_CONTENT,
-    summary="振り返りひな形削除",
-)
-def delete_retrospective_template(
-    template_id: int, db: Session = Depends(get_db)
-) -> Response:
-    ledger_service.delete_retrospective_template(db, template_id)
-    return Response(status_code=status.HTTP_204_NO_CONTENT)
-
-
-# ---------------------------------------------------------------------------
-# Retrospectives
+# Retrospectives (1 per task, KPTA)
 # ---------------------------------------------------------------------------
 @router.get(
     "/retrospectives",
@@ -156,6 +101,111 @@ def delete_retrospective(
 ) -> Response:
     ledger_service.delete_retrospective(db, retrospective_id)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.get(
+    "/tasks/{task_id}/retrospective",
+    response_model=TaskRetrospectiveBoardRead,
+    summary="タスク別 KPTA 振り返りボード取得",
+)
+def get_task_retrospective_board(
+    task_id: int, db: Session = Depends(get_db)
+) -> TaskRetrospectiveBoardRead:
+    return ledger_service.get_task_retrospective_board(db, task_id, ensure_exists=False)
+
+
+@router.post(
+    "/tasks/{task_id}/retrospective",
+    response_model=TaskRetrospectiveBoardRead,
+    summary="タスク別 KPTA 振り返りボード取得または初期作成",
+)
+def ensure_task_retrospective_board(
+    task_id: int, db: Session = Depends(get_db)
+) -> TaskRetrospectiveBoardRead:
+    return ledger_service.get_task_retrospective_board(db, task_id, ensure_exists=True)
+
+
+@router.put(
+    "/retrospectives/{retrospective_id}/comment-checks",
+    response_model=RetrospectiveCommentCheckRead,
+    summary="振り返りコメント処理済みチェック切替",
+)
+def toggle_retrospective_comment_check(
+    retrospective_id: int,
+    payload: RetrospectiveCommentCheckToggle,
+    db: Session = Depends(get_db),
+) -> RetrospectiveCommentCheckRead:
+    return ledger_service.toggle_retrospective_comment_check(db, retrospective_id, payload)
+
+
+# ---------------------------------------------------------------------------
+# Retrospective Actions & Candidates
+# ---------------------------------------------------------------------------
+@router.post(
+    "/retrospectives/{retrospective_id}/actions",
+    response_model=RetrospectiveActionRead,
+    status_code=status.HTTP_201_CREATED,
+    summary="振り返り Action 追加",
+)
+def create_retrospective_action(
+    retrospective_id: int,
+    payload: RetrospectiveActionCreate,
+    db: Session = Depends(get_db),
+) -> RetrospectiveActionRead:
+    return ledger_service.create_retrospective_action(db, retrospective_id, payload)
+
+
+@router.patch(
+    "/retrospective-actions/{action_id}",
+    response_model=RetrospectiveActionRead,
+    summary="振り返り Action 更新",
+)
+def update_retrospective_action(
+    action_id: int,
+    payload: RetrospectiveActionUpdate,
+    db: Session = Depends(get_db),
+) -> RetrospectiveActionRead:
+    return ledger_service.update_retrospective_action(db, action_id, payload)
+
+
+@router.patch(
+    "/retrospective-actions/{action_id}/flags",
+    response_model=RetrospectiveActionRead,
+    summary="振り返り Action の登録済み・反映済みフラグ更新",
+)
+def update_retrospective_action_flags(
+    action_id: int,
+    payload: RetrospectiveActionFlagsUpdate,
+    db: Session = Depends(get_db),
+) -> RetrospectiveActionRead:
+    return ledger_service.update_retrospective_action_flags(db, action_id, payload)
+
+
+@router.delete(
+    "/retrospective-actions/{action_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    summary="振り返り Action 削除",
+)
+def delete_retrospective_action(
+    action_id: int, db: Session = Depends(get_db)
+) -> Response:
+    ledger_service.delete_retrospective_action(db, action_id)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.get(
+    "/action-candidates",
+    response_model=list[RetrospectiveActionRead],
+    summary="台帳・ノート向け登録項目候補一覧取得",
+)
+def list_action_candidates(
+    target: ActionTarget = Query(...),
+    include_completed: bool = Query(default=False),
+    db: Session = Depends(get_db),
+) -> list[RetrospectiveActionRead]:
+    return ledger_service.list_action_candidates(
+        db, target=target, include_completed=include_completed
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -297,4 +347,73 @@ def update_risk(
 )
 def delete_risk(risk_id: int, db: Session = Depends(get_db)) -> Response:
     ledger_service.delete_risk(db, risk_id)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+# ---------------------------------------------------------------------------
+# Checklists (Phase-based)
+# ---------------------------------------------------------------------------
+@router.get(
+    "/checklists",
+    response_model=list[ChecklistItemRead],
+    summary="チェックリスト台帳一覧取得",
+)
+def list_checklist_items(
+    phase: ChecklistPhase | None = Query(default=None),
+    task_id: int | None = Query(default=None),
+    retrospective_id: int | None = Query(default=None),
+    q: str | None = Query(default=None),
+    db: Session = Depends(get_db),
+) -> list[ChecklistItemRead]:
+    return ledger_service.list_checklist_items(
+        db,
+        phase=phase,
+        task_id=task_id,
+        retrospective_id=retrospective_id,
+        q=q,
+    )
+
+
+@router.post(
+    "/checklists",
+    response_model=ChecklistItemRead,
+    status_code=status.HTTP_201_CREATED,
+    summary="チェックリスト項目作成",
+)
+def create_checklist_item(
+    payload: ChecklistItemCreate,
+    db: Session = Depends(get_db),
+) -> ChecklistItemRead:
+    return ledger_service.create_checklist_item(db, payload)
+
+
+@router.get(
+    "/checklists/{item_id}",
+    response_model=ChecklistItemRead,
+    summary="チェックリスト項目詳細取得",
+)
+def get_checklist_item(item_id: int, db: Session = Depends(get_db)) -> ChecklistItemRead:
+    return ledger_service.get_checklist_item(db, item_id)
+
+
+@router.patch(
+    "/checklists/{item_id}",
+    response_model=ChecklistItemRead,
+    summary="チェックリスト項目更新",
+)
+def update_checklist_item(
+    item_id: int,
+    payload: ChecklistItemUpdate,
+    db: Session = Depends(get_db),
+) -> ChecklistItemRead:
+    return ledger_service.update_checklist_item(db, item_id, payload)
+
+
+@router.delete(
+    "/checklists/{item_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    summary="チェックリスト項目削除",
+)
+def delete_checklist_item(item_id: int, db: Session = Depends(get_db)) -> Response:
+    ledger_service.delete_checklist_item(db, item_id)
     return Response(status_code=status.HTTP_204_NO_CONTENT)

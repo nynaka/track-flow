@@ -13,6 +13,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { api, ApiError } from "../api/client";
 import { ArchiveStateSelect } from "../components/ArchiveStateBadge";
+import { CommentTagBadges, CommentTagSelector } from "../components/CommentTagSelector";
 import { MarkdownEditor } from "../components/MarkdownEditor";
 import { MarkdownView } from "../components/MarkdownView";
 import { PrioritySelect } from "../components/PriorityBadge";
@@ -21,21 +22,15 @@ import { WbsGantt, type WbsRowItem } from "../components/WbsGantt";
 import { WorkItemModal } from "../components/WorkItemModal";
 import type {
   ArchiveState,
+  CommentTag,
   Priority,
   Retrospective,
-  RetrospectiveFramework,
-  RetrospectiveTemplate,
   StoredFile,
   TaskDetail,
   TaskStatus,
   TaskSummary,
   WorkItemDetail,
 } from "../types/api";
-import {
-  RETRO_FRAMEWORK_BADGE_CLASSES,
-  RETRO_FRAMEWORK_LABELS,
-  todayIsoDate,
-} from "../utils/ledger";
 import { PRIORITIES, getPriorityLabel } from "../utils/priority";
 import { TASK_STATUSES, getTaskStatusLabel } from "../utils/taskStatus";
 import { reorderList, type WbsScale } from "../utils/wbs";
@@ -84,8 +79,10 @@ export function TaskDetailPage() {
 
   // Task comments
   const [newComment, setNewComment] = useState("");
+  const [newCommentTags, setNewCommentTags] = useState<CommentTag[]>([]);
   const [editingCommentId, setEditingCommentId] = useState<number | null>(null);
   const [editingCommentBody, setEditingCommentBody] = useState("");
+  const [editingCommentTags, setEditingCommentTags] = useState<CommentTag[]>([]);
 
   // Task attachments
   const [notice, setNotice] = useState<string | null>(null);
@@ -100,16 +97,8 @@ export function TaskDetailPage() {
   const [editingAttId, setEditingAttId] = useState<number | null>(null);
   const [editingAttDesc, setEditingAttDesc] = useState("");
 
-  // Task retrospectives (optional per-task)
-  const [taskRetros, setTaskRetros] = useState<Retrospective[]>([]);
-  const [retroTemplates, setRetroTemplates] = useState<RetrospectiveTemplate[]>([]);
-  const [showCreateRetro, setShowCreateRetro] = useState(false);
-  const [newRetroTitle, setNewRetroTitle] = useState("");
-  const [newRetroTemplateId, setNewRetroTemplateId] = useState<string>("");
-  const [newRetroFramework, setNewRetroFramework] = useState<RetrospectiveFramework>("kpt");
-  const [newRetroDate, setNewRetroDate] = useState<string>(todayIsoDate());
-  const [newRetroContent, setNewRetroContent] = useState("");
-  const [creatingRetro, setCreatingRetro] = useState(false);
+  // Task retrospective (1 per task, KPTA)
+  const [taskRetro, setTaskRetro] = useState<Retrospective | null>(null);
 
   const loadData = useCallback(async () => {
     setError(null);
@@ -137,7 +126,6 @@ export function TaskDetailPage() {
   useEffect(() => {
     setShowAddChildTask(false);
     setShowAddItem(false);
-    setShowCreateRetro(false);
     setNotice(null);
     setNoticeLink(null);
     void loadData();
@@ -146,12 +134,8 @@ export function TaskDetailPage() {
   const loadRetrospectives = useCallback(async () => {
     if (!Number.isFinite(numericId)) return;
     try {
-      const [retros, tpls] = await Promise.all([
-        api.listRetrospectives({ task_id: numericId }),
-        api.listRetrospectiveTemplates(),
-      ]);
-      setTaskRetros(retros);
-      setRetroTemplates(tpls);
+      const retros = await api.listRetrospectives({ task_id: numericId });
+      setTaskRetro(retros[0] ?? null);
     } catch {
       // Optional section; keep task detail usable even if ledger fetch fails
     }
@@ -964,6 +948,11 @@ export function TaskDetailPage() {
             <div key={c.id} className="rounded-xl border border-slate-200 p-4">
               {editingCommentId === c.id ? (
                 <div className="space-y-2">
+                  <CommentTagSelector
+                    selected={editingCommentTags}
+                    onChange={setEditingCommentTags}
+                    compact
+                  />
                   <MarkdownEditor value={editingCommentBody} onChange={setEditingCommentBody} rows={4} />
                   <div className="flex justify-end gap-2">
                     <button
@@ -976,7 +965,7 @@ export function TaskDetailPage() {
                     <button
                       type="button"
                       onClick={async () => {
-                        await api.updateTaskComment(c.id, editingCommentBody);
+                        await api.updateTaskComment(c.id, editingCommentBody, editingCommentTags);
                         setEditingCommentId(null);
                         await loadData();
                       }}
@@ -988,6 +977,11 @@ export function TaskDetailPage() {
                 </div>
               ) : (
                 <>
+                  {c.tags && c.tags.length > 0 && (
+                    <div className="mb-2">
+                      <CommentTagBadges tags={c.tags} />
+                    </div>
+                  )}
                   <MarkdownView content={c.body} />
                   <div className="mt-2 flex items-center justify-between text-xs text-slate-400">
                     <span>更新: {new Date(c.updated_at).toLocaleString("ja-JP")}</span>
@@ -997,6 +991,7 @@ export function TaskDetailPage() {
                         onClick={() => {
                           setEditingCommentId(c.id);
                           setEditingCommentBody(c.body);
+                          setEditingCommentTags(c.tags ?? []);
                         }}
                         className="text-slate-600 hover:text-blue-600"
                       >
@@ -1021,6 +1016,7 @@ export function TaskDetailPage() {
         </div>
 
         <div className="space-y-2 border-t border-slate-100 pt-4">
+          <CommentTagSelector selected={newCommentTags} onChange={setNewCommentTags} />
           <MarkdownEditor
             label="コメントを追加"
             value={newComment}
@@ -1032,8 +1028,9 @@ export function TaskDetailPage() {
               type="button"
               disabled={!newComment.trim()}
               onClick={async () => {
-                await api.createTaskComment(numericId, newComment);
+                await api.createTaskComment(numericId, newComment, newCommentTags);
                 setNewComment("");
+                setNewCommentTags([]);
                 await loadData();
               }}
               className="rounded-lg bg-slate-800 px-4 py-2 text-sm font-medium text-white hover:bg-slate-900 disabled:opacity-40"
@@ -1044,200 +1041,50 @@ export function TaskDetailPage() {
         </div>
       </section>
 
-      {/* Task Retrospectives Section (Optional) */}
-      <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs space-y-4">
+      {/* Task KPTA Retrospective Section (1 per task) */}
+      <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <BookOpenCheck className="h-4 w-4 text-blue-600" aria-hidden="true" />
-            <h2 className="text-base font-bold text-slate-900">
-              振り返り（KPT / KPTA） ({taskRetros.length})
-            </h2>
+            <h2 className="text-base font-bold text-slate-900">振り返り（KPTA）</h2>
             <span className="text-xs text-slate-500">
-              振り返り事項が大きいタスクのみ任意で記録できます
+              本タスク・配下作業項目・子孫タスクのタグ付きコメントを集約して KPTA 振り返りを行います
             </span>
           </div>
-          <div className="flex items-center gap-2">
-            <Link
-              to="/ledgers?tab=retrospectives"
-              className="text-xs text-blue-600 hover:underline"
-            >
-              振り返り台帳を見る
-            </Link>
-            <button
-              type="button"
-              onClick={() => {
-                const defaultTpl =
-                  retroTemplates.find((t) => t.is_default) ?? retroTemplates[0] ?? null;
-                setNewRetroTitle(`${task.title} の振り返り`);
-                setNewRetroTemplateId(defaultTpl ? String(defaultTpl.id) : "");
-                setNewRetroFramework(defaultTpl ? defaultTpl.framework : "kpt");
-                setNewRetroDate(todayIsoDate());
-                setNewRetroContent(defaultTpl ? defaultTpl.content : "");
-                setShowCreateRetro((prev) => !prev);
-              }}
-              className="inline-flex items-center gap-1 rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-blue-700"
-            >
-              <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-              {showCreateRetro ? "フォームを閉じる" : "振り返りを記録"}
-            </button>
-          </div>
+          <Link
+            to={`/ledgers?tab=retrospectives&taskId=${task.id}`}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-blue-700"
+          >
+            KPTA 振り返りボードを開く
+            <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
+          </Link>
         </div>
 
-        {showCreateRetro && (
-          <form
-            onSubmit={async (e) => {
-              e.preventDefault();
-              if (!newRetroTitle.trim()) return;
-              setCreatingRetro(true);
-              setError(null);
-              try {
-                const created = await api.createRetrospective({
-                  title: newRetroTitle.trim(),
-                  task_id: task.id,
-                  template_id: newRetroTemplateId ? Number(newRetroTemplateId) : null,
-                  framework: newRetroFramework,
-                  content: newRetroContent,
-                  retrospective_date: newRetroDate || null,
-                });
-                setShowCreateRetro(false);
-                setNotice("振り返りを台帳に記録しました。");
-                setNoticeLink({
-                  to: `/ledgers?tab=retrospectives&id=${created.id}`,
-                  label: "台帳で開く",
-                });
-                await loadRetrospectives();
-              } catch (err) {
-                setError(
-                  err instanceof ApiError ? err.message : "振り返りの作成に失敗しました。",
-                );
-              } finally {
-                setCreatingRetro(false);
-              }
-            }}
-            className="rounded-xl border border-blue-200 bg-blue-50/30 p-4 space-y-3"
-          >
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-              <div className="sm:col-span-2">
-                <label className="block text-xs font-medium text-slate-700">タイトル *</label>
-                <input
-                  type="text"
-                  required
-                  value={newRetroTitle}
-                  onChange={(e) => setNewRetroTitle(e.target.value)}
-                  className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-medium text-slate-700">実施日</label>
-                <input
-                  type="date"
-                  value={newRetroDate}
-                  onChange={(e) => setNewRetroDate(e.target.value)}
-                  className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm"
-                />
-              </div>
-              <div className="sm:col-span-2">
-                <label className="block text-xs font-medium text-slate-700">
-                  ひな形を選択
-                </label>
-                <select
-                  value={newRetroTemplateId}
-                  onChange={(e) => {
-                    const val = e.target.value;
-                    setNewRetroTemplateId(val);
-                    const tpl = retroTemplates.find((t) => String(t.id) === val);
-                    if (tpl) {
-                      setNewRetroFramework(tpl.framework);
-                      setNewRetroContent(tpl.content);
-                    }
-                  }}
-                  className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm"
-                >
-                  <option value="">（ひな形なし）</option>
-                  {retroTemplates.map((tpl) => (
-                    <option key={tpl.id} value={String(tpl.id)}>
-                      {tpl.name} ({RETRO_FRAMEWORK_LABELS[tpl.framework]})
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <div>
-                <label className="block text-xs font-medium text-slate-700">形式</label>
-                <select
-                  value={newRetroFramework}
-                  onChange={(e) =>
-                    setNewRetroFramework(e.target.value as RetrospectiveFramework)
-                  }
-                  className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm"
-                >
-                  <option value="kpt">KPT</option>
-                  <option value="kpta">KPTA</option>
-                  <option value="other">その他</option>
-                </select>
-              </div>
+        {taskRetro ? (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 bg-slate-50/70 px-3 py-2.5 text-sm">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="rounded border border-indigo-200 bg-indigo-50 px-1.5 py-0.5 text-[10px] font-semibold text-indigo-700">
+                KPTA
+              </span>
+              <span className="font-medium text-slate-900">{taskRetro.title}</span>
+              {taskRetro.retrospective_date && (
+                <span className="text-xs text-slate-500">({taskRetro.retrospective_date})</span>
+              )}
+              <span className="rounded-full bg-slate-200/80 px-2 py-0.5 text-[11px] font-medium text-slate-700">
+                Action {taskRetro.actions_count} 件
+              </span>
             </div>
-            <MarkdownEditor
-              label="振り返り内容（Markdown）"
-              value={newRetroContent}
-              onChange={setNewRetroContent}
-              rows={8}
-            />
-            <div className="flex justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => setShowCreateRetro(false)}
-                className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs text-slate-700 hover:bg-slate-50"
-              >
-                キャンセル
-              </button>
-              <button
-                type="submit"
-                disabled={creatingRetro}
-                className="rounded-lg bg-blue-600 px-4 py-1.5 text-xs font-medium text-white hover:bg-blue-700 disabled:opacity-50"
-              >
-                {creatingRetro ? "保存中..." : "振り返りを保存"}
-              </button>
-            </div>
-          </form>
-        )}
-
-        {taskRetros.length === 0 ? (
-          <p className="text-xs text-slate-400">
-            このタスクに紐づく振り返りはまだ登録されていません。
-          </p>
+            <Link
+              to={`/ledgers?tab=retrospectives&taskId=${task.id}`}
+              className="text-xs text-blue-600 hover:underline"
+            >
+              ボードで編集する
+            </Link>
+          </div>
         ) : (
-          <ul className="space-y-2">
-            {taskRetros.map((r) => (
-              <li
-                key={r.id}
-                className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 bg-slate-50/60 px-3 py-2.5"
-              >
-                <div className="flex flex-wrap items-center gap-2 min-w-0">
-                  <span
-                    className={`rounded border px-1.5 py-0.5 text-[10px] font-semibold ${RETRO_FRAMEWORK_BADGE_CLASSES[r.framework]}`}
-                  >
-                    {RETRO_FRAMEWORK_LABELS[r.framework]}
-                  </span>
-                  <Link
-                    to={`/ledgers?tab=retrospectives&id=${r.id}`}
-                    className="font-medium text-sm text-slate-900 hover:text-blue-600 hover:underline"
-                  >
-                    {r.title}
-                  </Link>
-                  {r.retrospective_date && (
-                    <span className="text-xs text-slate-500">({r.retrospective_date})</span>
-                  )}
-                </div>
-                <Link
-                  to={`/ledgers?tab=retrospectives&id=${r.id}`}
-                  className="inline-flex items-center gap-1 text-xs text-blue-600 hover:underline"
-                >
-                  台帳で閲覧・編集
-                  <ExternalLink className="h-3 w-3" aria-hidden="true" />
-                </Link>
-              </li>
-            ))}
-          </ul>
+          <p className="text-xs text-slate-400">
+            このタスクの振り返りはまだ作成されていません。「KPTA 振り返りボードを開く」から開始できます。
+          </p>
         )}
       </section>
 

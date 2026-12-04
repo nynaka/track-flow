@@ -18,6 +18,7 @@ class SearchEntityType(StrEnum):
     RETROSPECTIVE = "retrospective"
     LESSON = "lesson"
     RISK = "risk"
+    CHECKLIST = "checklist"
 
 
 class SearchResultItem(BaseModel):

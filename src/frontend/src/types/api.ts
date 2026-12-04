@@ -29,10 +29,13 @@ export interface TaskAncestor {
   status: TaskStatus;
 }
 
+export type CommentTag = "keep" | "problem" | "try" | "knowledge";
+
 export interface TaskComment {
   id: number;
   task_id: number;
   body: string;
+  tags?: CommentTag[];
   created_at: string;
   updated_at: string;
 }
@@ -41,6 +44,7 @@ export interface WorkItemComment {
   id: number;
   work_item_id: number;
   body: string;
+  tags?: CommentTag[];
   created_at: string;
   updated_at: string;
 }
@@ -267,7 +271,8 @@ export type SearchEntityType =
   | "note"
   | "retrospective"
   | "lesson"
-  | "risk";
+  | "risk"
+  | "checklist";
 
 export interface SearchResultItem {
   entity_type: SearchEntityType;
@@ -305,6 +310,17 @@ export interface TaskZipImportResult {
 }
 
 export type RetrospectiveFramework = "kpt" | "kpta" | "other";
+export type ActionTarget = "lesson" | "risk" | "checklist" | "knowledge";
+export type CommentSourceType = "task_comment" | "work_item_comment";
+export type ChecklistPhase =
+  | "requirements"
+  | "basic_design"
+  | "detailed_design"
+  | "implementation_original"
+  | "implementation_ai"
+  | "automated_test"
+  | "manual_test"
+  | "integration_acceptance_test";
 export type LessonType = "failure" | "success" | "improvement";
 export type LessonCategory =
   | "process"
@@ -316,26 +332,80 @@ export type LessonCategory =
 export type RiskLevel = "low" | "medium" | "high";
 export type RiskStatus = "open" | "mitigating" | "occurred" | "closed";
 
-export interface RetrospectiveTemplate {
-  id: number;
-  name: string;
-  framework: RetrospectiveFramework;
-  content: string;
-  is_default: boolean;
-  created_at: string;
-  updated_at: string;
-}
-
 export interface Retrospective {
   id: number;
   task_id: number | null;
   task_title: string | null;
-  template_id: number | null;
-  template_name: string | null;
   title: string;
   framework: RetrospectiveFramework;
   content: string;
   retrospective_date: string | null;
+  actions_count: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface CheckedRetrospectiveRef {
+  retrospective_id: number;
+  task_id: number | null;
+  task_title: string | null;
+}
+
+export interface KptCommentItem {
+  comment_type: CommentSourceType;
+  comment_id: number;
+  task_id: number;
+  task_title: string;
+  is_descendant: boolean;
+  work_item_id: number | null;
+  work_item_title: string | null;
+  body: string;
+  tags: CommentTag[];
+  created_at: string;
+  updated_at: string;
+  checked_in_current: boolean;
+  checked_in_descendants: CheckedRetrospectiveRef[];
+}
+
+export interface RetrospectiveAction {
+  id: number;
+  retrospective_id: number;
+  retrospective_title: string;
+  task_id: number | null;
+  task_title: string | null;
+  title: string;
+  description: string;
+  targets: ActionTarget[];
+  lesson_registered: boolean;
+  risk_registered: boolean;
+  checklist_registered: boolean;
+  note_reflected: boolean;
+  is_completed?: boolean;
+  lesson_id: number | null;
+  risk_id: number | null;
+  checklist_item_id: number | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface TaskRetrospectiveBoard {
+  task_id: number;
+  task_title: string;
+  retrospective: Retrospective | null;
+  kpt_comments: KptCommentItem[];
+  actions: RetrospectiveAction[];
+}
+
+export interface ChecklistItem {
+  id: number;
+  phase: ChecklistPhase;
+  title: string;
+  description: string;
+  task_id: number | null;
+  task_title: string | null;
+  retrospective_id: number | null;
+  retrospective_title: string | null;
+  sort_order: number;
   created_at: string;
   updated_at: string;
 }

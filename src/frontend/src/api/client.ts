@@ -1,6 +1,11 @@
 import type {
+  ActionTarget,
   ArchiveState,
   Attachment,
+  ChecklistItem,
+  ChecklistPhase,
+  CommentSourceType,
+  CommentTag,
   ImportResult,
   ImportValidationResult,
   LessonCategory,
@@ -12,8 +17,8 @@ import type {
   PeriodReportResponse,
   Priority,
   Retrospective,
+  RetrospectiveAction,
   RetrospectiveFramework,
-  RetrospectiveTemplate,
   RiskItem,
   RiskLevel,
   RiskStatus,
@@ -24,6 +29,7 @@ import type {
   TaskAttachment,
   TaskComment,
   TaskDetail,
+  TaskRetrospectiveBoard,
   TaskStatus,
   TaskSummary,
   TaskZipImportResult,
@@ -219,35 +225,55 @@ export const api = {
   },
 
   // Comments
-  createTaskComment(taskId: number, body: string): Promise<TaskComment> {
+  createTaskComment(
+    taskId: number,
+    body: string,
+    tags: CommentTag[] = [],
+  ): Promise<TaskComment> {
     return request<TaskComment>(`/tasks/${taskId}/comments`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ body }),
+      body: JSON.stringify({ body, tags }),
     });
   },
-  updateTaskComment(commentId: number, body: string): Promise<TaskComment> {
+  updateTaskComment(
+    commentId: number,
+    body: string,
+    tags?: CommentTag[],
+  ): Promise<TaskComment> {
+    const payload: { body: string; tags?: CommentTag[] } = { body };
+    if (tags !== undefined) payload.tags = tags;
     return request<TaskComment>(`/task-comments/${commentId}`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ body }),
+      body: JSON.stringify(payload),
     });
   },
   deleteTaskComment(commentId: number): Promise<void> {
     return request<void>(`/task-comments/${commentId}`, { method: "DELETE" });
   },
-  createWorkItemComment(itemId: number, body: string): Promise<WorkItemComment> {
+  createWorkItemComment(
+    itemId: number,
+    body: string,
+    tags: CommentTag[] = [],
+  ): Promise<WorkItemComment> {
     return request<WorkItemComment>(`/work-items/${itemId}/comments`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ body }),
+      body: JSON.stringify({ body, tags }),
     });
   },
-  updateWorkItemComment(commentId: number, body: string): Promise<WorkItemComment> {
+  updateWorkItemComment(
+    commentId: number,
+    body: string,
+    tags?: CommentTag[],
+  ): Promise<WorkItemComment> {
+    const payload: { body: string; tags?: CommentTag[] } = { body };
+    if (tags !== undefined) payload.tags = tags;
     return request<WorkItemComment>(`/work-item-comments/${commentId}`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ body }),
+      body: JSON.stringify(payload),
     });
   },
   deleteWorkItemComment(commentId: number): Promise<void> {
@@ -480,49 +506,7 @@ export const api = {
     return request<SearchResponse>(`/search?${qs.toString()}`);
   },
 
-  // Ledgers: Retrospective Templates
-  listRetrospectiveTemplates(): Promise<RetrospectiveTemplate[]> {
-    return request<RetrospectiveTemplate[]>("/ledgers/retrospective-templates");
-  },
-  createRetrospectiveTemplate(payload: {
-    name: string;
-    framework?: RetrospectiveFramework;
-    content?: string;
-    is_default?: boolean;
-  }): Promise<RetrospectiveTemplate> {
-    return request<RetrospectiveTemplate>("/ledgers/retrospective-templates", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload),
-    });
-  },
-  seedDefaultRetrospectiveTemplates(): Promise<RetrospectiveTemplate[]> {
-    return request<RetrospectiveTemplate[]>("/ledgers/retrospective-templates/seed-defaults", {
-      method: "POST",
-    });
-  },
-  updateRetrospectiveTemplate(
-    templateId: number,
-    payload: {
-      name?: string;
-      framework?: RetrospectiveFramework;
-      content?: string;
-      is_default?: boolean;
-    },
-  ): Promise<RetrospectiveTemplate> {
-    return request<RetrospectiveTemplate>(`/ledgers/retrospective-templates/${templateId}`, {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload),
-    });
-  },
-  deleteRetrospectiveTemplate(templateId: number): Promise<void> {
-    return request<void>(`/ledgers/retrospective-templates/${templateId}`, {
-      method: "DELETE",
-    });
-  },
-
-  // Ledgers: Retrospectives
+  // Ledgers: Retrospectives (1 per task, KPTA)
   listRetrospectives(params?: {
     task_id?: number;
     framework?: RetrospectiveFramework;
@@ -538,9 +522,8 @@ export const api = {
   createRetrospective(payload: {
     title: string;
     task_id?: number | null;
-    template_id?: number | null;
-    framework?: RetrospectiveFramework | null;
-    content?: string | null;
+    framework?: RetrospectiveFramework;
+    content?: string;
     retrospective_date?: string | null;
   }): Promise<Retrospective> {
     return request<Retrospective>("/ledgers/retrospectives", {
@@ -554,7 +537,6 @@ export const api = {
     payload: {
       title?: string;
       task_id?: number | null;
-      template_id?: number | null;
       framework?: RetrospectiveFramework;
       content?: string;
       retrospective_date?: string | null;
@@ -570,6 +552,80 @@ export const api = {
     return request<void>(`/ledgers/retrospectives/${retrospectiveId}`, {
       method: "DELETE",
     });
+  },
+  getTaskRetrospectiveBoard(taskId: number): Promise<TaskRetrospectiveBoard> {
+    return request<TaskRetrospectiveBoard>(`/ledgers/tasks/${taskId}/retrospective`);
+  },
+  ensureTaskRetrospectiveBoard(taskId: number): Promise<TaskRetrospectiveBoard> {
+    return request<TaskRetrospectiveBoard>(`/ledgers/tasks/${taskId}/retrospective`, {
+      method: "POST",
+    });
+  },
+  toggleRetrospectiveCommentCheck(
+    retrospectiveId: number,
+    payload: { comment_type: CommentSourceType; comment_id: number; checked: boolean },
+  ): Promise<{
+    retrospective_id: number;
+    comment_type: CommentSourceType;
+    comment_id: number;
+    checked: boolean;
+  }> {
+    return request(`/ledgers/retrospectives/${retrospectiveId}/comment-checks`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+  },
+
+  // Ledgers: Retrospective Actions & Candidates
+  createRetrospectiveAction(
+    retrospectiveId: number,
+    payload: { title: string; description?: string; targets: ActionTarget[] },
+  ): Promise<RetrospectiveAction> {
+    return request<RetrospectiveAction>(`/ledgers/retrospectives/${retrospectiveId}/actions`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+  },
+  updateRetrospectiveAction(
+    actionId: number,
+    payload: { title?: string; description?: string; targets?: ActionTarget[] },
+  ): Promise<RetrospectiveAction> {
+    return request<RetrospectiveAction>(`/ledgers/retrospective-actions/${actionId}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+  },
+  updateRetrospectiveActionFlags(
+    actionId: number,
+    payload: {
+      lesson_registered?: boolean;
+      risk_registered?: boolean;
+      checklist_registered?: boolean;
+      note_reflected?: boolean;
+      is_completed?: boolean;
+    },
+  ): Promise<RetrospectiveAction> {
+    return request<RetrospectiveAction>(`/ledgers/retrospective-actions/${actionId}/flags`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+  },
+  deleteRetrospectiveAction(actionId: number): Promise<void> {
+    return request<void>(`/ledgers/retrospective-actions/${actionId}`, {
+      method: "DELETE",
+    });
+  },
+  listActionCandidates(params: {
+    target: ActionTarget;
+    include_completed?: boolean;
+  }): Promise<RetrospectiveAction[]> {
+    const qs = new URLSearchParams({ target: params.target });
+    if (params.include_completed) qs.set("include_completed", "true");
+    return request<RetrospectiveAction[]>(`/ledgers/action-candidates?${qs.toString()}`);
   },
 
   // Ledgers: Lessons Learned
@@ -595,6 +651,7 @@ export const api = {
     title: string;
     task_id?: number | null;
     retrospective_id?: number | null;
+    source_action_id?: number | null;
     category?: LessonCategory;
     lesson_type?: LessonType;
     situation?: string;
@@ -652,6 +709,7 @@ export const api = {
   createRisk(payload: {
     title: string;
     task_id?: number | null;
+    source_action_id?: number | null;
     description?: string;
     probability?: RiskLevel;
     impact?: RiskLevel;
@@ -688,6 +746,61 @@ export const api = {
   },
   deleteRisk(riskId: number): Promise<void> {
     return request<void>(`/ledgers/risks/${riskId}`, {
+      method: "DELETE",
+    });
+  },
+
+  // Ledgers: Checklists (Phase-based)
+  listChecklistItems(params?: {
+    phase?: ChecklistPhase;
+    task_id?: number;
+    retrospective_id?: number;
+    q?: string;
+  }): Promise<ChecklistItem[]> {
+    const qs = new URLSearchParams();
+    if (params?.phase) qs.set("phase", params.phase);
+    if (params?.task_id !== undefined) qs.set("task_id", String(params.task_id));
+    if (params?.retrospective_id !== undefined) {
+      qs.set("retrospective_id", String(params.retrospective_id));
+    }
+    if (params?.q) qs.set("q", params.q);
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    return request<ChecklistItem[]>(`/ledgers/checklists${suffix}`);
+  },
+  createChecklistItem(payload: {
+    phase: ChecklistPhase;
+    title: string;
+    description?: string;
+    task_id?: number | null;
+    retrospective_id?: number | null;
+    source_action_id?: number | null;
+    sort_order?: number;
+  }): Promise<ChecklistItem> {
+    return request<ChecklistItem>("/ledgers/checklists", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+  },
+  updateChecklistItem(
+    itemId: number,
+    payload: {
+      phase?: ChecklistPhase;
+      title?: string;
+      description?: string;
+      task_id?: number | null;
+      retrospective_id?: number | null;
+      sort_order?: number;
+    },
+  ): Promise<ChecklistItem> {
+    return request<ChecklistItem>(`/ledgers/checklists/${itemId}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+  },
+  deleteChecklistItem(itemId: number): Promise<void> {
+    return request<void>(`/ledgers/checklists/${itemId}`, {
       method: "DELETE",
     });
   },
