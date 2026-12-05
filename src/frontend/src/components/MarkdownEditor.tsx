@@ -1,4 +1,5 @@
-import { useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
+import { applyMarkdownTabIndent } from "../utils/markdownIndent";
 import { MarkdownView } from "./MarkdownView";
 
 export type MarkdownEditorMode = "write" | "preview" | "split";
@@ -31,6 +32,40 @@ export function MarkdownEditor({
   tabOrder = DEFAULT_TAB_ORDER,
 }: MarkdownEditorProps) {
   const [mode, setMode] = useState<MarkdownEditorMode>(defaultMode);
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const pendingSelectionRef = useRef<{ start: number; end: number } | null>(null);
+
+  useLayoutEffect(() => {
+    const pending = pendingSelectionRef.current;
+    const el = textareaRef.current;
+    if (pending && el) {
+      el.setSelectionRange(pending.start, pending.end);
+      pendingSelectionRef.current = null;
+    }
+  }, [value]);
+
+  const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    if (e.key !== "Tab" || e.nativeEvent.isComposing || e.keyCode === 229) {
+      return;
+    }
+    e.preventDefault();
+    const el = e.currentTarget;
+    const result = applyMarkdownTabIndent(
+      value,
+      el.selectionStart,
+      el.selectionEnd,
+      e.shiftKey,
+    );
+    if (result.value === value) {
+      el.setSelectionRange(result.selectionStart, result.selectionEnd);
+      return;
+    }
+    pendingSelectionRef.current = {
+      start: result.selectionStart,
+      end: result.selectionEnd,
+    };
+    onChange(result.value);
+  };
 
   const tabBtn = (target: MarkdownEditorMode) => (
     <button
@@ -59,8 +94,10 @@ export function MarkdownEditor({
       <div className={mode === "split" ? "grid grid-cols-1 gap-3 md:grid-cols-2" : ""}>
         {(mode === "write" || mode === "split") && (
           <textarea
+            ref={textareaRef}
             value={value}
             onChange={(e) => onChange(e.target.value)}
+            onKeyDown={handleKeyDown}
             rows={rows}
             placeholder={placeholder}
             className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-sm text-slate-900 shadow-xs focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500/20"
