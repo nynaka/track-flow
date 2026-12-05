@@ -159,6 +159,8 @@ describe("FilesPage trash tab", () => {
     vi.restoreAllMocks();
     vi.spyOn(window, "confirm").mockReturnValue(true);
     vi.spyOn(api, "listFiles").mockResolvedValue([]);
+    vi.spyOn(api, "listFileFolders").mockResolvedValue([]);
+    vi.spyOn(api, "listTrashedFileFolders").mockResolvedValue([]);
     vi.spyOn(api, "listTrashedFiles").mockResolvedValue([
       {
         id: 77,
@@ -184,6 +186,7 @@ describe("FilesPage trash tab", () => {
   it("switches to trash tab, restores a file, and purges selected files", async () => {
     const restoreFileSpy = vi.spyOn(api, "restoreFile").mockResolvedValue({
       id: 77,
+      folder_id: null,
       sha256_hash: "a".repeat(64),
       original_filename: "old_spec.pdf",
       description: "古い仕様書",
@@ -250,6 +253,6 @@ describe("FilesPage trash tab", () => {
       purgeBtn!.click();
     });
     await flush();
-    expect(purgeSpy).toHaveBeenCalledWith([77]);
+    expect(purgeSpy).toHaveBeenCalledWith([77], []);
   });
 });

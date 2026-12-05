@@ -1,19 +1,42 @@
 import {
+  ChevronDown,
+  ChevronRight,
   Copy,
   Download,
   ExternalLink,
   FileText,
+  Folder,
+  FolderOpen,
+  FolderPlus,
+  GripVertical,
+  Pencil,
   RotateCcw,
   Search,
   Trash2,
   X,
 } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { api, ApiError } from "../api/client";
 import { MarkdownEditor } from "../components/MarkdownEditor";
 import { MarkdownView } from "../components/MarkdownView";
-import type { StoredFile, StoredFileDetail, TrashedFile } from "../types/api";
+import type {
+  FileFolder,
+  StoredFile,
+  StoredFileDetail,
+  TrashedFile,
+  TrashedFileFolder,
+} from "../types/api";
+import {
+  buildFileFolderSelectOptions,
+  buildFileTree,
+  canDropOnFileFolder,
+  collectFileFolderDescendantIds,
+  countFileFolderDescendants,
+  getFileFolderAncestors,
+  type FileFolderTreeNode,
+  type FileTreeDragItem,
+} from "../utils/fileTree";
 import {
   TRASH_RETENTION_DAYS,
   formatTrashDateTime,
@@ -26,24 +49,75 @@ interface HoverPreviewState {
   left: number;
 }
 
+type FolderScope = "all" | "root" | number;
+type DropTarget = { kind: "root" } | { kind: "folder"; id: number } | { kind: "trash" };
+
+const DRAG_MIME = "application/x-track-flow-file-tree";
+
+function serializeDragItem(item: FileTreeDragItem): string {
+  return JSON.stringify(item);
+}
+
+function parseDragItem(raw: string): FileTreeDragItem | null {
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw) as Partial<FileTreeDragItem>;
+    if ((parsed.kind === "file" || parsed.kind === "folder") && typeof parsed.id === "number") {
+      return { kind: parsed.kind, id: parsed.id };
+    }
+  } catch {
+    // ignore malformed payload
+  }
+  return null;
+}
+
 export function FilesPage() {
   const [activeTab, setActiveTab] = useState<"files" | "trash">("files");
+  const [folders, setFolders] = useState<FileFolder[]>([]);
   const [files, setFiles] = useState<StoredFile[]>([]);
+  const [trashedFolders, setTrashedFolders] = useState<TrashedFileFolder[]>([]);
   const [trashedFiles, setTrashedFiles] = useState<TrashedFile[]>([]);
   const [loadingTrash, setLoadingTrash] = useState(false);
-  const [selectedTrashIds, setSelectedTrashIds] = useState<Set<number>>(new Set());
+  const [selectedTrashFileIds, setSelectedTrashFileIds] = useState<Set<number>>(new Set());
+  const [selectedTrashFolderIds, setSelectedTrashFolderIds] = useState<Set<number>>(new Set());
+
+  // Navigation & filter state
+  const [selectedScope, setSelectedScope] = useState<FolderScope>("all");
+  const [expandedFolderIds, setExpandedFolderIds] = useState<Set<number>>(new Set());
   const [q, setQ] = useState("");
   const [mime, setMime] = useState("");
   const [orphansOnly, setOrphansOnly] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+
+  // Force delete modals
   const [forceTarget, setForceTarget] = useState<StoredFile | null>(null);
+  const [forceFolderTarget, setForceFolderTarget] = useState<{
+    folder: FileFolder;
+    inUseFileCount: number;
+    referenceCount: number;
+  } | null>(null);
+
+  // Folder create/edit modal
+  const [folderModal, setFolderModal] = useState<{
+    mode: "create" | "edit";
+    folder?: FileFolder;
+    parentId: number | null;
+  } | null>(null);
+  const [folderNameInput, setFolderNameInput] = useState("");
+  const [folderParentInput, setFolderParentInput] = useState<string>("");
+  const [savingFolder, setSavingFolder] = useState(false);
+
+  // Drag & drop state
+  const [draggingItem, setDraggingItem] = useState<FileTreeDragItem | null>(null);
+  const [dropTarget, setDropTarget] = useState<DropTarget | null>(null);
 
   // Detail modal state
   const [selectedDetail, setSelectedDetail] = useState<StoredFileDetail | null>(null);
   const [loadingDetail, setLoadingDetail] = useState(false);
   const [editDesc, setEditDesc] = useState("");
+  const [editFolderId, setEditFolderId] = useState<string>("");
   const [savingDesc, setSavingDesc] = useState(false);
   const [editingRefKey, setEditingRefKey] = useState<string | null>(null);
   const [editingRefDesc, setEditingRefDesc] = useState("");
@@ -52,16 +126,24 @@ export function FilesPage() {
   // Hover preview popover state
   const [hoverPreview, setHoverPreview] = useState<HoverPreviewState | null>(null);
 
-  const loadFiles = useCallback(async () => {
+  const loadFilesAndFolders = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
-      const data = await api.listFiles({
-        q: q || undefined,
-        content_type: mime || undefined,
-        orphans_only: orphansOnly,
+      const [fileData, folderData] = await Promise.all([
+        api.listFiles({
+          q: q || undefined,
+          content_type: mime || undefined,
+          orphans_only: orphansOnly,
+        }),
+        api.listFileFolders(),
+      ]);
+      setFiles(fileData);
+      setFolders(folderData);
+      setExpandedFolderIds((prev) => {
+        if (prev.size > 0) return prev;
+        return new Set(folderData.map((f) => f.id));
       });
-      setFiles(data);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "ファイル一覧の取得に失敗しました。");
     } finally {
@@ -72,10 +154,22 @@ export function FilesPage() {
   const loadTrash = useCallback(async () => {
     setLoadingTrash(true);
     try {
-      const data = await api.listTrashedFiles();
-      setTrashedFiles(data);
-      setSelectedTrashIds((prev) => {
-        const valid = new Set(data.map((item) => item.id));
+      const [fileData, folderData] = await Promise.all([
+        api.listTrashedFiles(),
+        api.listTrashedFileFolders(),
+      ]);
+      setTrashedFiles(fileData);
+      setTrashedFolders(folderData);
+      setSelectedTrashFileIds((prev) => {
+        const valid = new Set(fileData.map((item) => item.id));
+        const next = new Set<number>();
+        for (const id of prev) {
+          if (valid.has(id)) next.add(id);
+        }
+        return next;
+      });
+      setSelectedTrashFolderIds((prev) => {
+        const valid = new Set(folderData.map((item) => item.id));
         const next = new Set<number>();
         for (const id of prev) {
           if (valid.has(id)) next.add(id);
@@ -90,12 +184,104 @@ export function FilesPage() {
   }, []);
 
   useEffect(() => {
-    void loadFiles();
-  }, [loadFiles]);
+    void loadFilesAndFolders();
+  }, [loadFilesAndFolders]);
 
   useEffect(() => {
     void loadTrash();
   }, [loadTrash]);
+
+  const fileTree = useMemo(() => buildFileTree(folders, files), [folders, files]);
+  const folderMap = useMemo(() => new Map(folders.map((f) => [f.id, f])), [folders]);
+
+  // If selected folder was deleted, reset scope to "all"
+  useEffect(() => {
+    if (typeof selectedScope === "number" && !folderMap.has(selectedScope)) {
+      setSelectedScope("all");
+    }
+  }, [selectedScope, folderMap]);
+
+  const currentAncestors = useMemo(
+    () => (typeof selectedScope === "number" ? getFileFolderAncestors(selectedScope, folders) : []),
+    [selectedScope, folders],
+  );
+
+  const visibleSubfolders = useMemo(() => {
+    if (selectedScope === "all") return [];
+    const targetParent = selectedScope === "root" ? null : selectedScope;
+    return folders
+      .filter((f) => f.parent_id === targetParent)
+      .sort((a, b) => a.name.localeCompare(b.name, "ja") || a.id - b.id);
+  }, [folders, selectedScope]);
+
+  const visibleFiles = useMemo(() => {
+    if (selectedScope === "all") return files;
+    if (selectedScope === "root") return files.filter((f) => f.folder_id === null);
+    return files.filter((f) => f.folder_id === selectedScope);
+  }, [files, selectedScope]);
+
+  const folderSelectOptions = useMemo(() => {
+    if (folderModal?.mode === "edit" && folderModal.folder) {
+      const excluded = collectFileFolderDescendantIds(folderModal.folder.id, folders);
+      return buildFileFolderSelectOptions(folders, excluded);
+    }
+    return buildFileFolderSelectOptions(folders);
+  }, [folders, folderModal]);
+
+  const allFolderSelectOptions = useMemo(() => buildFileFolderSelectOptions(folders), [folders]);
+
+  const toggleExpandFolder = (folderId: number) => {
+    setExpandedFolderIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(folderId)) next.delete(folderId);
+      else next.add(folderId);
+      return next;
+    });
+  };
+
+  const openCreateFolderModal = (parentId: number | null) => {
+    setFolderModal({ mode: "create", parentId });
+    setFolderNameInput("");
+    setFolderParentInput(parentId === null ? "" : String(parentId));
+  };
+
+  const openEditFolderModal = (folder: FileFolder) => {
+    setFolderModal({ mode: "edit", folder, parentId: folder.parent_id });
+    setFolderNameInput(folder.name);
+    setFolderParentInput(folder.parent_id === null ? "" : String(folder.parent_id));
+  };
+
+  const handleSubmitFolderModal = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!folderModal) return;
+    const trimmed = folderNameInput.trim();
+    if (!trimmed) return;
+    const parentId = folderParentInput === "" ? null : Number(folderParentInput);
+    setSavingFolder(true);
+    setError(null);
+    try {
+      if (folderModal.mode === "create") {
+        const created = await api.createFileFolder({ name: trimmed, parent_id: parentId });
+        if (parentId !== null) {
+          setExpandedFolderIds((prev) => new Set(prev).add(parentId));
+        }
+        setExpandedFolderIds((prev) => new Set(prev).add(created.id));
+        setNotice(`フォルダ「${created.name}」を作成しました。`);
+      } else if (folderModal.folder) {
+        const updated = await api.updateFileFolder(folderModal.folder.id, {
+          name: trimmed,
+          parent_id: parentId,
+        });
+        setNotice(`フォルダ「${updated.name}」を更新しました。`);
+      }
+      setFolderModal(null);
+      await loadFilesAndFolders();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "フォルダの保存に失敗しました。");
+    } finally {
+      setSavingFolder(false);
+    }
+  };
 
   const openDetailModal = async (fileId: number) => {
     setHoverPreview(null);
@@ -106,6 +292,7 @@ export function FilesPage() {
       const detail = await api.getFileDetail(fileId);
       setSelectedDetail(detail);
       setEditDesc(detail.description);
+      setEditFolderId(detail.folder_id === null ? "" : String(detail.folder_id));
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "ファイル詳細の取得に失敗しました。");
     } finally {
@@ -142,21 +329,32 @@ export function FilesPage() {
     if (!selectedDetail) return;
     setSavingDesc(true);
     setError(null);
+    const nextFolderId = editFolderId === "" ? null : Number(editFolderId);
     try {
-      const updated = await api.updateFile(selectedDetail.id, { description: editDesc });
+      const updated = await api.updateFile(selectedDetail.id, {
+        description: editDesc,
+        folder_id: nextFolderId,
+      });
       setSelectedDetail(updated);
       setFiles((prev) =>
-        prev.map((f) => (f.id === updated.id ? { ...f, description: updated.description } : f)),
+        prev.map((f) =>
+          f.id === updated.id
+            ? { ...f, description: updated.description, folder_id: updated.folder_id }
+            : f,
+        ),
       );
-      setNotice(`「${updated.original_filename}」の説明を保存しました。`);
+      setNotice(`「${updated.original_filename}」を更新しました。`);
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : "説明の保存に失敗しました。");
+      setError(err instanceof ApiError ? err.message : "ファイルの更新に失敗しました。");
     } finally {
       setSavingDesc(false);
     }
   };
 
-  const showHoverPreview = (e: React.MouseEvent<HTMLElement> | React.FocusEvent<HTMLElement>, file: StoredFile) => {
+  const showHoverPreview = (
+    e: React.MouseEvent<HTMLElement> | React.FocusEvent<HTMLElement>,
+    file: StoredFile,
+  ) => {
     if (!file.description.trim()) return;
     const rect = e.currentTarget.getBoundingClientRect();
     const maxLeft = Math.max(16, window.innerWidth - 420);
@@ -167,28 +365,14 @@ export function FilesPage() {
     });
   };
 
-  const handleCleanupOrphans = async () => {
-    if (
-      !window.confirm(
-        `参照数が 0 の未参照ファイルをすべてゴミ箱へ移動しますか？（${TRASH_RETENTION_DAYS}日間保持され、復元できます）`,
-      )
-    )
-      return;
-    setError(null);
-    const res = await api.cleanupOrphanFiles();
-    setNotice(
-      `${res.deleted_count} 件の未使用ファイルをゴミ箱へ移動しました（${TRASH_RETENTION_DAYS}日後に自動完全削除）。`,
-    );
-    await Promise.all([loadFiles(), loadTrash()]);
-  };
-
-  const handleDelete = async (f: StoredFile) => {
+  const handleDeleteFile = async (f: StoredFile, skipConfirm = false) => {
     setError(null);
     if (f.reference_count > 0) {
       setForceTarget(f);
       return;
     }
     if (
+      !skipConfirm &&
       !window.confirm(
         `ファイル「${f.original_filename}」をゴミ箱へ移動しますか？（${TRASH_RETENTION_DAYS}日間保持され、復元できます）`,
       )
@@ -199,20 +383,197 @@ export function FilesPage() {
       await api.deleteFile(f.id, false);
       if (selectedDetail?.id === f.id) setSelectedDetail(null);
       setNotice(`ファイル「${f.original_filename}」をゴミ箱へ移動しました。`);
-      await Promise.all([loadFiles(), loadTrash()]);
+      await Promise.all([loadFilesAndFolders(), loadTrash()]);
     } catch (err) {
+      if (err instanceof ApiError && err.code === "FILE_IN_USE") {
+        setForceTarget(f);
+        return;
+      }
       setError(err instanceof ApiError ? err.message : "ファイルの削除に失敗しました。");
     }
   };
 
+  const handleDeleteFolder = async (folder: FileFolder, skipConfirm = false) => {
+    setError(null);
+    const counts = countFileFolderDescendants(folder.id, folders, files);
+    if (counts.inUseFileCount > 0) {
+      setForceFolderTarget({
+        folder,
+        inUseFileCount: counts.inUseFileCount,
+        referenceCount: counts.inUseFileCount,
+      });
+      return;
+    }
+    if (!skipConfirm) {
+      const detailText =
+        counts.folderCount > 0 || counts.fileCount > 0
+          ? `（サブフォルダ ${counts.folderCount} 件・ファイル ${counts.fileCount} 件も含みます）`
+          : "";
+      if (
+        !window.confirm(
+          `フォルダ「${folder.name}」${detailText}をゴミ箱へ移動しますか？（${TRASH_RETENTION_DAYS}日間保持され、復元できます）`,
+        )
+      ) {
+        return;
+      }
+    }
+    try {
+      await api.deleteFileFolder(folder.id, false);
+      setNotice(`フォルダ「${folder.name}」をゴミ箱へ移動しました。`);
+      await Promise.all([loadFilesAndFolders(), loadTrash()]);
+    } catch (err) {
+      if (err instanceof ApiError && err.code === "FILE_IN_USE") {
+        setForceFolderTarget({
+          folder,
+          inUseFileCount: Number(err.details.in_use_file_count ?? 1),
+          referenceCount: Number(err.details.reference_count ?? 1),
+        });
+        return;
+      }
+      setError(err instanceof ApiError ? err.message : "フォルダの削除に失敗しました。");
+    }
+  };
+
+  // Drag & Drop handlers
+  const resolveDraggedItem = (e: React.DragEvent): FileTreeDragItem | null => {
+    if (draggingItem) return draggingItem;
+    const raw = e.dataTransfer?.getData(DRAG_MIME) ?? "";
+    return parseDragItem(raw);
+  };
+
+  const handleDragStart = (e: React.DragEvent, item: FileTreeDragItem) => {
+    setHoverPreview(null);
+    setDraggingItem(item);
+    e.dataTransfer.effectAllowed = "move";
+    e.dataTransfer.setData(DRAG_MIME, serializeDragItem(item));
+  };
+
+  const handleDragEnd = () => {
+    setDraggingItem(null);
+    setDropTarget(null);
+  };
+
+  const handleMoveToFolder = async (item: FileTreeDragItem, targetFolderId: number | null) => {
+    if (!canDropOnFileFolder(item, targetFolderId, folders, files)) return;
+    setError(null);
+    const prevFolders = folders;
+    const prevFiles = files;
+
+    if (item.kind === "file") {
+      const file = files.find((f) => f.id === item.id);
+      if (!file) return;
+      setFiles((curr) =>
+        curr.map((f) => (f.id === item.id ? { ...f, folder_id: targetFolderId } : f)),
+      );
+      try {
+        await api.updateFile(item.id, { folder_id: targetFolderId });
+        const destName =
+          targetFolderId === null
+            ? "ルート（未分類）"
+            : `フォルダ「${folderMap.get(targetFolderId)?.name ?? ""}」`;
+        setNotice(`「${file.original_filename}」を${destName}へ移動しました。`);
+        await loadFilesAndFolders();
+      } catch (err) {
+        setFiles(prevFiles);
+        setError(err instanceof ApiError ? err.message : "ファイルの移動に失敗しました。");
+      }
+      return;
+    }
+
+    const folder = folders.find((f) => f.id === item.id);
+    if (!folder) return;
+    setFolders((curr) =>
+      curr.map((f) => (f.id === item.id ? { ...f, parent_id: targetFolderId } : f)),
+    );
+    if (targetFolderId !== null) {
+      setExpandedFolderIds((prev) => new Set(prev).add(targetFolderId));
+    }
+    try {
+      await api.updateFileFolder(item.id, { parent_id: targetFolderId });
+      const destName =
+        targetFolderId === null
+          ? "ルート"
+          : `フォルダ「${folderMap.get(targetFolderId)?.name ?? ""}」`;
+      setNotice(`フォルダ「${folder.name}」を${destName}へ移動しました。`);
+      await loadFilesAndFolders();
+    } catch (err) {
+      setFolders(prevFolders);
+      setError(err instanceof ApiError ? err.message : "フォルダの移動に失敗しました。");
+    }
+  };
+
+  const handleDropOnTrash = async (e: React.DragEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const item = resolveDraggedItem(e);
+    setDraggingItem(null);
+    setDropTarget(null);
+    if (!item) return;
+
+    if (item.kind === "file") {
+      const file = files.find((f) => f.id === item.id);
+      if (file) {
+        await handleDeleteFile(file, true);
+      }
+      return;
+    }
+
+    const folder = folders.find((f) => f.id === item.id);
+    if (folder) {
+      await handleDeleteFolder(folder, true);
+    }
+  };
+
+  const handleFolderDragOver = (e: React.DragEvent, targetFolderId: number | null) => {
+    const item = resolveDraggedItem(e);
+    if (!item || !canDropOnFileFolder(item, targetFolderId, folders, files)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    e.dataTransfer.dropEffect = "move";
+    setDropTarget(
+      targetFolderId === null ? { kind: "root" } : { kind: "folder", id: targetFolderId },
+    );
+  };
+
+  const handleFolderDrop = async (e: React.DragEvent, targetFolderId: number | null) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const item = resolveDraggedItem(e);
+    setDraggingItem(null);
+    setDropTarget(null);
+    if (!item) return;
+    await handleMoveToFolder(item, targetFolderId);
+  };
+
+  const handleTrashDragOver = (e: React.DragEvent) => {
+    const item = resolveDraggedItem(e);
+    if (!item) return;
+    e.preventDefault();
+    e.stopPropagation();
+    e.dataTransfer.dropEffect = "move";
+    setDropTarget({ kind: "trash" });
+  };
+
+  // Trash actions
   const handleRestoreFile = async (f: TrashedFile) => {
     setError(null);
     try {
       await api.restoreFile(f.id);
       setNotice(`ファイル「${f.original_filename}」を復元しました。`);
-      await Promise.all([loadFiles(), loadTrash()]);
+      await Promise.all([loadFilesAndFolders(), loadTrash()]);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "ファイルの復元に失敗しました。");
+    }
+  };
+
+  const handleRestoreFolder = async (folder: TrashedFileFolder) => {
+    setError(null);
+    try {
+      await api.restoreFileFolder(folder.id);
+      setNotice(`フォルダ「${folder.name}」を復元しました。`);
+      await Promise.all([loadFilesAndFolders(), loadTrash()]);
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "フォルダの復元に失敗しました。");
     }
   };
 
@@ -234,31 +595,59 @@ export function FilesPage() {
     }
   };
 
-  const handlePurgeSelectedTrash = async () => {
-    const ids = Array.from(selectedTrashIds);
-    if (ids.length === 0) return;
+  const handlePermanentDeleteFolder = async (folder: TrashedFileFolder) => {
     if (
       !window.confirm(
-        `選択した ${ids.length} 件のファイルを完全に削除しますか？この操作は取り消せません。`,
+        `フォルダ「${folder.name}」と配下のゴミ箱ファイルを完全に削除しますか？この操作は取り消せません。`,
       )
     ) {
       return;
     }
     setError(null);
     try {
-      const res = await api.purgeFileTrash(ids);
-      setSelectedTrashIds(new Set());
-      setNotice(
-        `${res.deleted_count} 件のファイルを完全に削除しました (${(res.freed_bytes / 1024).toFixed(1)} KB 解放)。`,
-      );
+      await api.permanentlyDeleteFileFolder(folder.id);
+      setNotice(`フォルダ「${folder.name}」を完全に削除しました。`);
       await loadTrash();
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : "選択ファイルの完全削除に失敗しました。");
+      setError(err instanceof ApiError ? err.message : "フォルダの完全削除に失敗しました。");
     }
   };
 
-  const toggleTrashSelection = (id: number) => {
-    setSelectedTrashIds((prev) => {
+  const totalSelectedTrashCount = selectedTrashFileIds.size + selectedTrashFolderIds.size;
+  const totalTrashCount = trashedFiles.length + trashedFolders.length;
+
+  const handlePurgeSelectedTrash = async () => {
+    const fileIds = Array.from(selectedTrashFileIds);
+    const folderIds = Array.from(selectedTrashFolderIds);
+    if (fileIds.length === 0 && folderIds.length === 0) return;
+    if (
+      !window.confirm(
+        `選択した ${fileIds.length + folderIds.length} 件の項目を完全に削除しますか？この操作は取り消せません。`,
+      )
+    ) {
+      return;
+    }
+    setError(null);
+    try {
+      const res = await api.purgeFileTrash(fileIds, folderIds);
+      setSelectedTrashFileIds(new Set());
+      setSelectedTrashFolderIds(new Set());
+      const parts: string[] = [];
+      if (res.deleted_count > 0) {
+        parts.push(`ファイル ${res.deleted_count} 件 (${(res.freed_bytes / 1024).toFixed(1)} KB 解放)`);
+      }
+      if ((res.deleted_folders ?? 0) > 0) {
+        parts.push(`フォルダ ${res.deleted_folders} 件`);
+      }
+      setNotice(`${parts.join("・") || "選択項目"}を完全に削除しました。`);
+      await loadTrash();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "選択項目の完全削除に失敗しました。");
+    }
+  };
+
+  const toggleTrashFileSelection = (id: number) => {
+    setSelectedTrashFileIds((prev) => {
       const next = new Set(prev);
       if (next.has(id)) next.delete(id);
       else next.add(id);
@@ -266,36 +655,179 @@ export function FilesPage() {
     });
   };
 
-  const toggleSelectAllTrash = () => {
-    if (selectedTrashIds.size === trashedFiles.length) {
-      setSelectedTrashIds(new Set());
+  const toggleTrashFolderSelection = (id: number) => {
+    setSelectedTrashFolderIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const toggleSelectAllTrashFiles = () => {
+    if (selectedTrashFileIds.size === trashedFiles.length) {
+      setSelectedTrashFileIds(new Set());
     } else {
-      setSelectedTrashIds(new Set(trashedFiles.map((f) => f.id)));
+      setSelectedTrashFileIds(new Set(trashedFiles.map((f) => f.id)));
     }
   };
 
+  const renderFolderTreeNode = (node: FileFolderTreeNode, depth: number) => {
+    const { folder } = node;
+    const isSelected = selectedScope === folder.id;
+    const isExpanded = expandedFolderIds.has(folder.id);
+    const hasChildren = node.folders.length > 0;
+    const isDropOver = dropTarget?.kind === "folder" && dropTarget.id === folder.id;
+
+    return (
+      <div key={folder.id}>
+        <div
+          draggable
+          data-folder-id={folder.id}
+          onDragStart={(e) => handleDragStart(e, { kind: "folder", id: folder.id })}
+          onDragEnd={handleDragEnd}
+          onDragOver={(e) => handleFolderDragOver(e, folder.id)}
+          onDragLeave={() => {
+            if (isDropOver) setDropTarget(null);
+          }}
+          onDrop={(e) => void handleFolderDrop(e, folder.id)}
+          style={{ paddingLeft: `${depth * 14 + 8}px` }}
+          className={`group flex items-center gap-1 rounded-lg pr-1.5 py-1.5 text-xs transition-colors select-none ${
+            isDropOver
+              ? "bg-blue-100 ring-2 ring-blue-500 text-blue-900"
+              : isSelected
+                ? "bg-slate-900 text-white"
+                : "text-slate-700 hover:bg-slate-100"
+          }`}
+        >
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              toggleExpandFolder(folder.id);
+            }}
+            aria-label={isExpanded ? `${folder.name} を折りたたむ` : `${folder.name} を展開`}
+            className={`flex h-5 w-5 shrink-0 items-center justify-center rounded ${
+              hasChildren ? "opacity-80 hover:opacity-100" : "opacity-0 pointer-events-none"
+            }`}
+          >
+            {isExpanded ? (
+              <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
+            ) : (
+              <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setSelectedScope(folder.id)}
+            className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
+          >
+            {isSelected || isExpanded ? (
+              <FolderOpen
+                className={`h-3.5 w-3.5 shrink-0 ${isSelected ? "text-amber-300" : "text-amber-500"}`}
+                aria-hidden="true"
+              />
+            ) : (
+              <Folder
+                className={`h-3.5 w-3.5 shrink-0 ${isSelected ? "text-amber-300" : "text-amber-500"}`}
+                aria-hidden="true"
+              />
+            )}
+            <span className="truncate font-medium">{folder.name}</span>
+            <span
+              className={`ml-auto shrink-0 rounded-full px-1.5 py-0.5 text-[10px] font-semibold ${
+                isSelected ? "bg-white/20 text-white" : "bg-slate-100 text-slate-600"
+              }`}
+            >
+              {node.totalFileCount}
+            </span>
+          </button>
+
+          <div className="flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100">
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                openCreateFolderModal(folder.id);
+              }}
+              aria-label={`${folder.name} 内にサブフォルダを作成`}
+              title="サブフォルダを作成"
+              className={`rounded p-1 ${
+                isSelected ? "hover:bg-white/20 text-white" : "hover:bg-slate-200 text-slate-500"
+              }`}
+            >
+              <FolderPlus className="h-3 w-3" aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                openEditFolderModal(folder);
+              }}
+              aria-label={`${folder.name} を編集`}
+              title="フォルダを編集"
+              className={`rounded p-1 ${
+                isSelected ? "hover:bg-white/20 text-white" : "hover:bg-slate-200 text-slate-500"
+              }`}
+            >
+              <Pencil className="h-3 w-3" aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                void handleDeleteFolder(folder);
+              }}
+              aria-label={`${folder.name} をゴミ箱へ移動`}
+              title="ゴミ箱へ移動"
+              className={`rounded p-1 ${
+                isSelected
+                  ? "hover:bg-rose-500/40 text-rose-200"
+                  : "hover:bg-rose-100 text-slate-400 hover:text-rose-600"
+              }`}
+            >
+              <Trash2 className="h-3 w-3" aria-hidden="true" />
+            </button>
+          </div>
+        </div>
+
+        {hasChildren && isExpanded && (
+          <div className="mt-0.5 space-y-0.5">
+            {node.folders.map((child) => renderFolderTreeNode(child, depth + 1))}
+          </div>
+        )}
+      </div>
+    );
+  };
+
+  const isTrashDropOver = dropTarget?.kind === "trash";
+  const isRootDropOver = dropTarget?.kind === "root";
+
   return (
-    <div className="space-y-5">
+    <div className={`space-y-5 ${draggingItem ? "select-none" : ""}`}>
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="min-w-0 flex-1">
           <h1 className="text-2xl font-bold text-slate-900">ファイル管理</h1>
           <p className="text-sm text-slate-500">
-            SHA-256 ハッシュで重複排除された全物理ファイルの説明・参照元タスクを管理します。ファイル名にマウスオーバーすると説明を確認でき、クリックすると詳細ダイアログで編集できます。
+            SHA-256 ハッシュで重複排除されたファイルをフォルダ階層で整理できます。ファイルやフォルダはドラッグ＆ドロップで別フォルダやゴミ箱へ移動できます。
           </p>
         </div>
         {activeTab === "files" && (
           <button
             type="button"
-            onClick={handleCleanupOrphans}
-            className="ml-auto inline-flex shrink-0 items-center gap-2 rounded-lg border border-amber-300 bg-amber-50 px-4 py-2 text-sm font-medium text-amber-800 hover:bg-amber-100"
+            onClick={() =>
+              openCreateFolderModal(typeof selectedScope === "number" ? selectedScope : null)
+            }
+            className="ml-auto inline-flex shrink-0 items-center gap-2 rounded-lg bg-slate-900 px-4 py-2 text-sm font-medium text-white hover:bg-slate-800"
           >
-            <Trash2 className="h-4 w-4" />
-            未使用ファイルをゴミ箱へ移動
+            <FolderPlus className="h-4 w-4" aria-hidden="true" />
+            新規フォルダ
           </button>
         )}
       </div>
 
-      {/* Tabs: Files / Trash */}
+      {/* Tabs: Files / Trash (Trash tab also acts as a drop target) */}
       <div
         role="tablist"
         aria-label="ファイル管理表示切替"
@@ -325,69 +857,39 @@ export function FilesPage() {
           type="button"
           role="tab"
           aria-selected={activeTab === "trash"}
+          data-drop-trash="true"
           onClick={() => {
             setActiveTab("trash");
             void loadTrash();
           }}
-          className={`inline-flex items-center gap-2 rounded-lg px-3.5 py-2 text-xs font-semibold transition-colors ${
-            activeTab === "trash"
-              ? "bg-rose-600 text-white shadow-2xs"
-              : "text-slate-600 hover:bg-rose-50 hover:text-rose-700"
+          onDragOver={handleTrashDragOver}
+          onDragLeave={() => {
+            if (isTrashDropOver) setDropTarget(null);
+          }}
+          onDrop={(e) => void handleDropOnTrash(e)}
+          className={`inline-flex items-center gap-2 rounded-lg px-3.5 py-2 text-xs font-semibold transition-all ${
+            isTrashDropOver
+              ? "bg-rose-600 text-white ring-2 ring-rose-400 ring-offset-1 scale-105"
+              : draggingItem
+                ? "border-2 border-dashed border-rose-400 bg-rose-50 text-rose-700"
+                : activeTab === "trash"
+                  ? "bg-rose-600 text-white shadow-2xs"
+                  : "text-slate-600 hover:bg-rose-50 hover:text-rose-700"
           }`}
         >
           <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-          <span>ゴミ箱</span>
+          <span>{draggingItem ? "ゴミ箱（ここにドロップ）" : "ゴミ箱"}</span>
           <span
             className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${
-              activeTab === "trash" ? "bg-white/20 text-white" : "bg-rose-50 text-rose-700"
+              activeTab === "trash" || isTrashDropOver
+                ? "bg-white/20 text-white"
+                : "bg-rose-50 text-rose-700"
             }`}
           >
-            {trashedFiles.length}
+            {totalTrashCount}
           </span>
         </button>
       </div>
-
-      {/* Filters (Files tab only) */}
-      {activeTab === "files" && (
-        <div className="flex flex-wrap items-end gap-3 rounded-xl border border-slate-200 bg-white p-4 shadow-xs">
-        <div className="flex-1 min-w-[200px]">
-          <label className="block text-xs font-semibold text-slate-600 mb-1">
-            検索（ファイル名 / 説明 / ハッシュ）
-          </label>
-          <div className="relative">
-            <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
-            <input
-              type="text"
-              value={q}
-              onChange={(e) => setQ(e.target.value)}
-              className="w-full rounded-lg border border-slate-300 pl-9 pr-3 py-1.5 text-sm"
-            />
-          </div>
-        </div>
-        <div>
-          <label className="block text-xs font-semibold text-slate-600 mb-1">MIME 種別</label>
-          <select
-            value={mime}
-            onChange={(e) => setMime(e.target.value)}
-            className="rounded-lg border border-slate-300 px-3 py-1.5 text-sm"
-          >
-            <option value="">すべて</option>
-            <option value="image/">画像 (image/*)</option>
-            <option value="application/pdf">PDF</option>
-            <option value="text/">テキスト (text/*)</option>
-          </select>
-        </div>
-        <label className="inline-flex items-center gap-2 pb-1.5 text-sm text-slate-700 cursor-pointer">
-          <input
-            type="checkbox"
-            checked={orphansOnly}
-            onChange={(e) => setOrphansOnly(e.target.checked)}
-            className="rounded border-slate-300"
-          />
-          未参照ファイルのみ表示
-        </label>
-        </div>
-      )}
 
       {error && (
         <div className="rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
@@ -407,17 +909,17 @@ export function FilesPage() {
         <div className="space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-200 bg-amber-50/70 px-4 py-3 text-xs text-amber-900">
             <span>
-              ゴミ箱のファイルは削除から <strong>{TRASH_RETENTION_DAYS} 日</strong>{" "}
+              ゴミ箱のファイル・フォルダは削除から <strong>{TRASH_RETENTION_DAYS} 日</strong>{" "}
               経過すると自動的に完全削除されます。手動で選択して完全に削除することもできます。
             </span>
             <button
               type="button"
-              disabled={selectedTrashIds.size === 0}
+              disabled={totalSelectedTrashCount === 0}
               onClick={() => void handlePurgeSelectedTrash()}
               className="inline-flex items-center gap-1.5 rounded-lg bg-rose-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-rose-700 disabled:opacity-40"
             >
               <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-              選択したファイルを完全に削除 ({selectedTrashIds.size})
+              選択したファイルを完全に削除 ({totalSelectedTrashCount})
             </button>
           </div>
 
@@ -425,185 +927,557 @@ export function FilesPage() {
             <div className="rounded-xl border border-slate-200 bg-white p-8 text-center text-sm text-slate-400">
               読み込み中...
             </div>
-          ) : trashedFiles.length === 0 ? (
+          ) : totalTrashCount === 0 ? (
             <div className="rounded-xl border border-dashed border-slate-300 bg-white p-10 text-center text-sm text-slate-400">
-              ゴミ箱にファイルはありません。
+              ゴミ箱にファイルやフォルダはありません。
             </div>
           ) : (
-            <div className="rounded-xl border border-slate-200 bg-white shadow-xs overflow-x-auto">
-              <table className="w-full text-left text-sm">
-                <thead className="border-b border-slate-200 bg-slate-50 text-xs font-semibold text-slate-600">
-                  <tr>
-                    <th className="w-10 px-4 py-3">
-                      <input
-                        type="checkbox"
-                        checked={
-                          trashedFiles.length > 0 && selectedTrashIds.size === trashedFiles.length
-                        }
-                        onChange={toggleSelectAllTrash}
-                        aria-label="ゴミ箱のファイルをすべて選択"
-                        className="rounded border-slate-300"
-                      />
-                    </th>
-                    <th className="px-4 py-3">ファイル名</th>
-                    <th className="px-4 py-3">MIME / サイズ</th>
-                    <th className="px-4 py-3">削除日時 / 自動削除まで</th>
-                    <th className="px-4 py-3 text-right">操作</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {trashedFiles.map((f) => {
-                    const remainingDays = getRemainingTrashDays(f.expires_at);
-                    return (
-                      <tr key={f.id} className="align-top hover:bg-slate-50/70 transition-colors">
-                        <td className="px-4 py-3">
+            <div className="space-y-4">
+              {trashedFolders.length > 0 && (
+                <section
+                  aria-label="ゴミ箱のフォルダ"
+                  className="rounded-xl border border-slate-200 bg-white shadow-xs overflow-x-auto"
+                >
+                  <div className="border-b border-slate-200 bg-slate-50 px-4 py-2.5 text-xs font-semibold text-slate-600">
+                    フォルダ ({trashedFolders.length})
+                  </div>
+                  <table className="w-full text-left text-sm">
+                    <tbody className="divide-y divide-slate-100">
+                      {trashedFolders.map((folder) => {
+                        const remainingDays = getRemainingTrashDays(folder.expires_at);
+                        return (
+                          <tr
+                            key={folder.id}
+                            className="align-top hover:bg-slate-50/70 transition-colors"
+                          >
+                            <td className="w-10 px-4 py-3">
+                              <input
+                                type="checkbox"
+                                checked={selectedTrashFolderIds.has(folder.id)}
+                                onChange={() => toggleTrashFolderSelection(folder.id)}
+                                aria-label={`フォルダ ${folder.name} を選択`}
+                                className="rounded border-slate-300"
+                              />
+                            </td>
+                            <td className="px-4 py-3">
+                              <div className="inline-flex items-center gap-1.5 font-medium text-slate-800">
+                                <Folder className="h-4 w-4 text-amber-500" aria-hidden="true" />
+                                <span>{folder.name}</span>
+                              </div>
+                              {folder.folder_path && (
+                                <div className="mt-0.5 text-xs text-slate-500">
+                                  元の場所: {folder.folder_path}
+                                </div>
+                              )}
+                            </td>
+                            <td className="px-4 py-3 text-xs text-slate-600">
+                              <div>{formatTrashDateTime(folder.deleted_at)}</div>
+                              <div className="mt-0.5 text-amber-700 font-medium">
+                                あと {remainingDays} 日で自動削除
+                              </div>
+                            </td>
+                            <td className="px-4 py-3 text-right">
+                              <div className="inline-flex items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() => void handleRestoreFolder(folder)}
+                                  className="inline-flex items-center gap-1 rounded-md border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-xs font-medium text-emerald-700 hover:bg-emerald-100"
+                                >
+                                  <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+                                  復元
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => void handlePermanentDeleteFolder(folder)}
+                                  className="inline-flex items-center gap-1 rounded-md border border-rose-200 bg-rose-50 px-2.5 py-1 text-xs font-medium text-rose-700 hover:bg-rose-100"
+                                >
+                                  <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                                  完全に削除
+                                </button>
+                              </div>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </section>
+              )}
+
+              {trashedFiles.length > 0 && (
+                <section
+                  aria-label="ゴミ箱のファイル"
+                  className="rounded-xl border border-slate-200 bg-white shadow-xs overflow-x-auto"
+                >
+                  <table className="w-full text-left text-sm">
+                    <thead className="border-b border-slate-200 bg-slate-50 text-xs font-semibold text-slate-600">
+                      <tr>
+                        <th className="w-10 px-4 py-3">
                           <input
                             type="checkbox"
-                            checked={selectedTrashIds.has(f.id)}
-                            onChange={() => toggleTrashSelection(f.id)}
-                            aria-label={`${f.original_filename} を選択`}
+                            checked={
+                              trashedFiles.length > 0 &&
+                              selectedTrashFileIds.size === trashedFiles.length
+                            }
+                            onChange={toggleSelectAllTrashFiles}
+                            aria-label="ゴミ箱のファイルをすべて選択"
                             className="rounded border-slate-300"
                           />
-                        </td>
-                        <td className="px-4 py-3">
-                          <div className="font-medium text-slate-800">{f.original_filename}</div>
-                          {f.description.trim() && (
-                            <div className="mt-0.5 max-w-md truncate text-xs text-slate-500">
-                              {f.description.replace(/\s+/g, " ").trim()}
-                            </div>
-                          )}
-                        </td>
-                        <td className="px-4 py-3 text-xs text-slate-600">
-                          <div>{f.content_type}</div>
-                          <div>{(f.file_size / 1024).toFixed(1)} KB</div>
-                        </td>
-                        <td className="px-4 py-3 text-xs text-slate-600">
-                          <div>{formatTrashDateTime(f.deleted_at)}</div>
-                          <div className="mt-0.5 text-amber-700 font-medium">
-                            あと {remainingDays} 日で自動削除
-                          </div>
-                        </td>
-                        <td className="px-4 py-3 text-right">
-                          <div className="inline-flex items-center gap-1.5">
-                            <button
-                              type="button"
-                              onClick={() => void handleRestoreFile(f)}
-                              className="inline-flex items-center gap-1 rounded-md border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-xs font-medium text-emerald-700 hover:bg-emerald-100"
-                            >
-                              <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
-                              復元
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => void handlePermanentDeleteFile(f)}
-                              className="inline-flex items-center gap-1 rounded-md border border-rose-200 bg-rose-50 px-2.5 py-1 text-xs font-medium text-rose-700 hover:bg-rose-100"
-                            >
-                              <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                              完全に削除
-                            </button>
-                          </div>
-                        </td>
+                        </th>
+                        <th className="px-4 py-3">ファイル名</th>
+                        <th className="px-4 py-3">MIME / サイズ</th>
+                        <th className="px-4 py-3">削除日時 / 自動削除まで</th>
+                        <th className="px-4 py-3 text-right">操作</th>
                       </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {trashedFiles.map((f) => {
+                        const remainingDays = getRemainingTrashDays(f.expires_at);
+                        return (
+                          <tr
+                            key={f.id}
+                            className="align-top hover:bg-slate-50/70 transition-colors"
+                          >
+                            <td className="px-4 py-3">
+                              <input
+                                type="checkbox"
+                                checked={selectedTrashFileIds.has(f.id)}
+                                onChange={() => toggleTrashFileSelection(f.id)}
+                                aria-label={`${f.original_filename} を選択`}
+                                className="rounded border-slate-300"
+                              />
+                            </td>
+                            <td className="px-4 py-3">
+                              <div className="font-medium text-slate-800">{f.original_filename}</div>
+                              {f.folder_path && (
+                                <div className="mt-0.5 text-xs text-slate-500">
+                                  元のフォルダ: {f.folder_path}
+                                </div>
+                              )}
+                              {f.description.trim() && (
+                                <div className="mt-0.5 max-w-md truncate text-xs text-slate-500">
+                                  {f.description.replace(/\s+/g, " ").trim()}
+                                </div>
+                              )}
+                            </td>
+                            <td className="px-4 py-3 text-xs text-slate-600">
+                              <div>{f.content_type}</div>
+                              <div>{(f.file_size / 1024).toFixed(1)} KB</div>
+                            </td>
+                            <td className="px-4 py-3 text-xs text-slate-600">
+                              <div>{formatTrashDateTime(f.deleted_at)}</div>
+                              <div className="mt-0.5 text-amber-700 font-medium">
+                                あと {remainingDays} 日で自動削除
+                              </div>
+                            </td>
+                            <td className="px-4 py-3 text-right">
+                              <div className="inline-flex items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() => void handleRestoreFile(f)}
+                                  className="inline-flex items-center gap-1 rounded-md border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-xs font-medium text-emerald-700 hover:bg-emerald-100"
+                                >
+                                  <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+                                  復元
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => void handlePermanentDeleteFile(f)}
+                                  className="inline-flex items-center gap-1 rounded-md border border-rose-200 bg-rose-50 px-2.5 py-1 text-xs font-medium text-rose-700 hover:bg-rose-100"
+                                >
+                                  <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                                  完全に削除
+                                </button>
+                              </div>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </section>
+              )}
             </div>
           )}
         </div>
-      ) : loading ? (
-        <div className="rounded-xl border border-slate-200 bg-white p-8 text-center text-sm text-slate-400">
-          読み込み中...
-        </div>
-      ) : files.length === 0 ? (
-        <div className="rounded-xl border border-dashed border-slate-300 bg-white p-10 text-center text-sm text-slate-400">
-          条件に一致するファイルはありません。
-        </div>
       ) : (
-        <div className="rounded-xl border border-slate-200 bg-white shadow-xs overflow-x-auto">
-          <table className="w-full text-left text-sm">
-            <thead className="border-b border-slate-200 bg-slate-50 text-xs font-semibold text-slate-600">
-              <tr>
-                <th className="px-4 py-3">ファイル名</th>
-                <th className="px-4 py-3">SHA-256</th>
-                <th className="px-4 py-3">MIME / サイズ</th>
-                <th className="px-4 py-3">参照数</th>
-                <th className="px-4 py-3 text-right">操作</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100">
-              {files.map((f) => {
-                const hasDesc = Boolean(f.description.trim());
-                return (
-                  <tr key={f.id} className="align-top hover:bg-slate-50/70 transition-colors">
-                    <td className="px-4 py-3">
-                      <button
-                        type="button"
-                        onClick={() => void openDetailModal(f.id)}
-                        onMouseEnter={(e) => showHoverPreview(e, f)}
-                        onMouseLeave={() => setHoverPreview(null)}
-                        onFocus={(e) => showHoverPreview(e, f)}
-                        onBlur={() => setHoverPreview(null)}
-                        className="group inline-flex items-center gap-1.5 text-left font-medium text-blue-700 hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600"
-                      >
-                        <span>{f.original_filename}</span>
-                        {hasDesc && (
-                          <FileText
-                            className="h-3.5 w-3.5 shrink-0 text-slate-400 group-hover:text-blue-600"
-                            aria-label="説明あり"
-                          />
-                        )}
-                      </button>
-                      {hasDesc && (
-                        <div className="mt-0.5 max-w-md truncate text-xs text-slate-500">
-                          {f.description.replace(/\s+/g, " ").trim()}
-                        </div>
-                      )}
-                    </td>
-                    <td className="px-4 py-3 font-mono text-xs text-slate-600">
-                      <span className="inline-flex items-center gap-1">
-                        {f.sha256_hash.slice(0, 12)}...
-                        <button
-                          type="button"
-                          onClick={() => navigator.clipboard?.writeText(f.sha256_hash)}
-                          aria-label="ハッシュをコピー"
-                          className="rounded p-0.5 text-slate-400 hover:text-slate-700"
+        <div className="grid grid-cols-1 gap-5 lg:grid-cols-[260px_minmax(0,1fr)] items-start">
+          {/* Left Sidebar: Folder Tree */}
+          <aside
+            aria-label="フォルダ階層"
+            className="rounded-xl border border-slate-200 bg-white p-3 shadow-xs space-y-2"
+          >
+            <div className="flex items-center justify-between px-1">
+              <h2 className="text-xs font-bold uppercase tracking-wider text-slate-500">
+                フォルダ
+              </h2>
+              <button
+                type="button"
+                onClick={() => openCreateFolderModal(null)}
+                aria-label="ルートにフォルダを作成"
+                title="ルートにフォルダを作成"
+                className="inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-xs font-medium text-slate-600 hover:bg-slate-100 hover:text-slate-900"
+              >
+                <FolderPlus className="h-3.5 w-3.5" aria-hidden="true" />
+                追加
+              </button>
+            </div>
+
+            <div className="space-y-0.5">
+              <button
+                type="button"
+                onClick={() => setSelectedScope("all")}
+                className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors ${
+                  selectedScope === "all"
+                    ? "bg-slate-900 text-white"
+                    : "text-slate-700 hover:bg-slate-100"
+                }`}
+              >
+                <span>すべてのファイル</span>
+                <span
+                  className={`rounded-full px-1.5 py-0.5 text-[10px] font-semibold ${
+                    selectedScope === "all"
+                      ? "bg-white/20 text-white"
+                      : "bg-slate-100 text-slate-600"
+                  }`}
+                >
+                  {files.length}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                data-drop-root="true"
+                onClick={() => setSelectedScope("root")}
+                onDragOver={(e) => handleFolderDragOver(e, null)}
+                onDragLeave={() => {
+                  if (isRootDropOver) setDropTarget(null);
+                }}
+                onDrop={(e) => void handleFolderDrop(e, null)}
+                className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors ${
+                  isRootDropOver
+                    ? "bg-blue-100 ring-2 ring-blue-500 text-blue-900"
+                    : selectedScope === "root"
+                      ? "bg-slate-900 text-white"
+                      : "text-slate-700 hover:bg-slate-100"
+                }`}
+              >
+                <span>ルート（未分類）</span>
+                <span
+                  className={`rounded-full px-1.5 py-0.5 text-[10px] font-semibold ${
+                    selectedScope === "root"
+                      ? "bg-white/20 text-white"
+                      : "bg-slate-100 text-slate-600"
+                  }`}
+                >
+                  {fileTree.files.length}
+                </span>
+              </button>
+            </div>
+
+            <div className="border-t border-slate-100 pt-2 space-y-0.5">
+              {fileTree.folders.length === 0 ? (
+                <p className="px-2 py-3 text-center text-xs text-slate-400">
+                  フォルダはまだありません
+                </p>
+              ) : (
+                fileTree.folders.map((node) => renderFolderTreeNode(node, 0))
+              )}
+            </div>
+
+            {/* Sidebar Trash Drop Zone */}
+            <div
+              data-drop-trash="sidebar"
+              onDragOver={handleTrashDragOver}
+              onDragLeave={() => {
+                if (isTrashDropOver) setDropTarget(null);
+              }}
+              onDrop={(e) => void handleDropOnTrash(e)}
+              className={`mt-2 flex items-center justify-center gap-1.5 rounded-lg border border-dashed px-3 py-2.5 text-xs font-medium transition-colors ${
+                isTrashDropOver
+                  ? "border-rose-500 bg-rose-100 text-rose-800 ring-2 ring-rose-400"
+                  : draggingItem
+                    ? "border-rose-300 bg-rose-50/80 text-rose-700"
+                    : "border-slate-200 bg-slate-50/70 text-slate-500"
+              }`}
+            >
+              <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>ここにドロップしてゴミ箱へ</span>
+            </div>
+          </aside>
+
+          {/* Right Main Area: Filters + Breadcrumb + Subfolders + Files */}
+          <div className="min-w-0 space-y-4">
+            {/* Filters */}
+            <div className="flex flex-wrap items-end gap-3 rounded-xl border border-slate-200 bg-white p-4 shadow-xs">
+              <div className="flex-1 min-w-[200px]">
+                <label className="block text-xs font-semibold text-slate-600 mb-1">
+                  検索（ファイル名 / 説明 / ハッシュ）
+                </label>
+                <div className="relative">
+                  <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
+                  <input
+                    type="text"
+                    value={q}
+                    onChange={(e) => setQ(e.target.value)}
+                    className="w-full rounded-lg border border-slate-300 pl-9 pr-3 py-1.5 text-sm"
+                  />
+                </div>
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-600 mb-1">MIME 種別</label>
+                <select
+                  value={mime}
+                  onChange={(e) => setMime(e.target.value)}
+                  className="rounded-lg border border-slate-300 px-3 py-1.5 text-sm"
+                >
+                  <option value="">すべて</option>
+                  <option value="image/">画像 (image/*)</option>
+                  <option value="application/pdf">PDF</option>
+                  <option value="text/">テキスト (text/*)</option>
+                </select>
+              </div>
+              <label className="inline-flex items-center gap-2 pb-1.5 text-sm text-slate-700 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={orphansOnly}
+                  onChange={(e) => setOrphansOnly(e.target.checked)}
+                  className="rounded border-slate-300"
+                />
+                未参照ファイルのみ表示
+              </label>
+            </div>
+
+            {/* Breadcrumb bar */}
+            <nav
+              aria-label="現在のフォルダ"
+              className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600"
+            >
+              <div className="flex flex-wrap items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => setSelectedScope("all")}
+                  className={`rounded px-1.5 py-0.5 hover:bg-slate-200/70 ${
+                    selectedScope === "all" ? "font-bold text-slate-900" : ""
+                  }`}
+                >
+                  すべてのファイル
+                </button>
+                {selectedScope === "root" && (
+                  <>
+                    <ChevronRight className="h-3.5 w-3.5 text-slate-400" aria-hidden="true" />
+                    <span className="font-bold text-slate-900">ルート（未分類）</span>
+                  </>
+                )}
+                {currentAncestors.map((anc) => (
+                  <span key={anc.id} className="inline-flex items-center gap-1">
+                    <ChevronRight className="h-3.5 w-3.5 text-slate-400" aria-hidden="true" />
+                    <button
+                      type="button"
+                      onClick={() => setSelectedScope(anc.id)}
+                      className={`rounded px-1.5 py-0.5 hover:bg-slate-200/70 ${
+                        selectedScope === anc.id ? "font-bold text-slate-900" : ""
+                      }`}
+                    >
+                      {anc.name}
+                    </button>
+                  </span>
+                ))}
+              </div>
+              <span className="text-slate-400">
+                {visibleFiles.length} 件のファイル
+              </span>
+            </nav>
+
+            {loading ? (
+              <div className="rounded-xl border border-slate-200 bg-white p-8 text-center text-sm text-slate-400">
+                読み込み中...
+              </div>
+            ) : visibleFiles.length === 0 && visibleSubfolders.length === 0 ? (
+              <div className="rounded-xl border border-dashed border-slate-300 bg-white p-10 text-center text-sm text-slate-400">
+                条件に一致するファイルはありません。
+              </div>
+            ) : (
+              <div className="rounded-xl border border-slate-200 bg-white shadow-xs overflow-x-auto">
+                <table className="w-full text-left text-sm">
+                  <thead className="border-b border-slate-200 bg-slate-50 text-xs font-semibold text-slate-600">
+                    <tr>
+                      <th className="px-4 py-3">名前</th>
+                      <th className="px-4 py-3">SHA-256</th>
+                      <th className="px-4 py-3">MIME / サイズ</th>
+                      <th className="px-4 py-3">参照数</th>
+                      <th className="px-4 py-3 text-right">操作</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {visibleSubfolders.map((sub) => {
+                      const isOver = dropTarget?.kind === "folder" && dropTarget.id === sub.id;
+                      const counts = countFileFolderDescendants(sub.id, folders, files);
+                      return (
+                        <tr
+                          key={`folder-${sub.id}`}
+                          draggable
+                          data-main-folder-id={sub.id}
+                          onDragStart={(e) =>
+                            handleDragStart(e, { kind: "folder", id: sub.id })
+                          }
+                          onDragEnd={handleDragEnd}
+                          onDragOver={(e) => handleFolderDragOver(e, sub.id)}
+                          onDragLeave={() => {
+                            if (isOver) setDropTarget(null);
+                          }}
+                          onDrop={(e) => void handleFolderDrop(e, sub.id)}
+                          className={`transition-colors ${
+                            isOver ? "bg-blue-50 ring-2 ring-inset ring-blue-500" : "hover:bg-slate-50/70"
+                          }`}
                         >
-                          <Copy className="h-3.5 w-3.5" />
-                        </button>
-                      </span>
-                    </td>
-                    <td className="px-4 py-3 text-xs text-slate-600">
-                      <div>{f.content_type}</div>
-                      <div>{(f.file_size / 1024).toFixed(1)} KB</div>
-                    </td>
-                    <td className="px-4 py-3">
-                      <button
-                        type="button"
-                        onClick={() => void openDetailModal(f.id)}
-                        className={`inline-flex rounded-full px-2.5 py-0.5 text-xs font-semibold transition-opacity hover:opacity-80 ${
-                          f.reference_count > 0
-                            ? "bg-blue-50 text-blue-700"
-                            : "bg-amber-50 text-amber-700"
-                        }`}
-                      >
-                        {f.reference_count} 件
-                      </button>
-                    </td>
-                    <td className="px-4 py-3 text-right">
-                      <a
-                        href={api.getFileDownloadUrl(f.id, f.original_filename)}
-                        className="inline-flex items-center gap-1 rounded-md bg-blue-50 px-2.5 py-1 text-xs font-medium text-blue-700 hover:bg-blue-100"
-                      >
-                        <Download className="h-3.5 w-3.5" />
-                        DL
-                      </a>
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
+                          <td className="px-4 py-3" colSpan={4}>
+                            <div className="flex items-center gap-2">
+                              <GripVertical
+                                className="h-4 w-4 shrink-0 cursor-grab text-slate-300"
+                                aria-hidden="true"
+                              />
+                              <button
+                                type="button"
+                                onClick={() => setSelectedScope(sub.id)}
+                                className="inline-flex items-center gap-2 font-medium text-slate-800 hover:text-blue-700"
+                              >
+                                <Folder className="h-4 w-4 text-amber-500" aria-hidden="true" />
+                                <span>{sub.name}</span>
+                              </button>
+                              <span className="text-xs text-slate-400">
+                                ({counts.fileCount} 件)
+                              </span>
+                            </div>
+                          </td>
+                          <td className="px-4 py-3 text-right">
+                            <div className="inline-flex items-center gap-1">
+                              <button
+                                type="button"
+                                onClick={() => openEditFolderModal(sub)}
+                                aria-label={`${sub.name} を編集`}
+                                className="rounded-md border border-slate-200 px-2 py-1 text-xs text-slate-600 hover:bg-slate-100"
+                              >
+                                編集
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => void handleDeleteFolder(sub)}
+                                aria-label={`${sub.name} を削除`}
+                                className="rounded-md border border-rose-200 px-2 py-1 text-xs text-rose-600 hover:bg-rose-50"
+                              >
+                                削除
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
+
+                    {visibleFiles.map((f) => {
+                      const hasDesc = Boolean(f.description.trim());
+                      const fileAncestors =
+                        selectedScope === "all" && f.folder_id !== null
+                          ? getFileFolderAncestors(f.folder_id, folders)
+                          : [];
+                      return (
+                        <tr
+                          key={f.id}
+                          draggable
+                          data-file-id={f.id}
+                          onDragStart={(e) => handleDragStart(e, { kind: "file", id: f.id })}
+                          onDragEnd={handleDragEnd}
+                          className={`align-top transition-colors ${
+                            draggingItem?.kind === "file" && draggingItem.id === f.id
+                              ? "opacity-50 bg-blue-50/40"
+                              : "hover:bg-slate-50/70"
+                          }`}
+                        >
+                          <td className="px-4 py-3">
+                            <div className="flex items-start gap-2">
+                              <GripVertical
+                                className="mt-0.5 h-4 w-4 shrink-0 cursor-grab text-slate-300"
+                                aria-hidden="true"
+                              />
+                              <div className="min-w-0">
+                                <button
+                                  type="button"
+                                  onClick={() => void openDetailModal(f.id)}
+                                  onMouseEnter={(e) => showHoverPreview(e, f)}
+                                  onMouseLeave={() => setHoverPreview(null)}
+                                  onFocus={(e) => showHoverPreview(e, f)}
+                                  onBlur={() => setHoverPreview(null)}
+                                  className="group inline-flex items-center gap-1.5 text-left font-medium text-blue-700 hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600"
+                                >
+                                  <span>{f.original_filename}</span>
+                                  {hasDesc && (
+                                    <FileText
+                                      className="h-3.5 w-3.5 shrink-0 text-slate-400 group-hover:text-blue-600"
+                                      aria-label="説明あり"
+                                    />
+                                  )}
+                                </button>
+                                {fileAncestors.length > 0 && (
+                                  <div className="mt-0.5 inline-flex items-center gap-1 rounded bg-amber-50 px-1.5 py-0.5 text-[11px] text-amber-800 ml-1.5">
+                                    <Folder className="h-3 w-3 text-amber-500" aria-hidden="true" />
+                                    <span>{fileAncestors.map((a) => a.name).join(" / ")}</span>
+                                  </div>
+                                )}
+                                {hasDesc && (
+                                  <div className="mt-0.5 max-w-md truncate text-xs text-slate-500">
+                                    {f.description.replace(/\s+/g, " ").trim()}
+                                  </div>
+                                )}
+                              </div>
+                            </div>
+                          </td>
+                          <td className="px-4 py-3 font-mono text-xs text-slate-600">
+                            <span className="inline-flex items-center gap-1">
+                              {f.sha256_hash.slice(0, 12)}...
+                              <button
+                                type="button"
+                                onClick={() => navigator.clipboard?.writeText(f.sha256_hash)}
+                                aria-label="ハッシュをコピー"
+                                className="rounded p-0.5 text-slate-400 hover:text-slate-700"
+                              >
+                                <Copy className="h-3.5 w-3.5" />
+                              </button>
+                            </span>
+                          </td>
+                          <td className="px-4 py-3 text-xs text-slate-600">
+                            <div>{f.content_type}</div>
+                            <div>{(f.file_size / 1024).toFixed(1)} KB</div>
+                          </td>
+                          <td className="px-4 py-3">
+                            <button
+                              type="button"
+                              onClick={() => void openDetailModal(f.id)}
+                              className={`inline-flex rounded-full px-2.5 py-0.5 text-xs font-semibold transition-opacity hover:opacity-80 ${
+                                f.reference_count > 0
+                                  ? "bg-blue-50 text-blue-700"
+                                  : "bg-amber-50 text-amber-700"
+                              }`}
+                            >
+                              {f.reference_count} 件
+                            </button>
+                          </td>
+                          <td className="px-4 py-3 text-right">
+                            <a
+                              href={api.getFileDownloadUrl(f.id, f.original_filename)}
+                              className="inline-flex items-center gap-1 rounded-md bg-blue-50 px-2.5 py-1 text-xs font-medium text-blue-700 hover:bg-blue-100"
+                            >
+                              <Download className="h-3.5 w-3.5" />
+                              DL
+                            </a>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
         </div>
       )}
 
@@ -621,6 +1495,89 @@ export function FilesPage() {
           <div className="max-h-44 overflow-y-auto text-xs">
             <MarkdownView content={hoverPreview.file.description} />
           </div>
+        </div>
+      )}
+
+      {/* Folder Create / Edit Modal */}
+      {folderModal && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label={folderModal.mode === "create" ? "フォルダ作成" : "フォルダ編集"}
+          onClick={() => setFolderModal(null)}
+        >
+          <form
+            onSubmit={handleSubmitFolderModal}
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md rounded-2xl bg-white p-6 shadow-xl space-y-4"
+          >
+            <div className="flex items-center justify-between">
+              <h2 className="text-base font-bold text-slate-900">
+                {folderModal.mode === "create" ? "新規フォルダ作成" : "フォルダ編集"}
+              </h2>
+              <button
+                type="button"
+                onClick={() => setFolderModal(null)}
+                aria-label="閉じる"
+                className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="space-y-3">
+              <div>
+                <label className="block text-xs font-semibold text-slate-600 mb-1">
+                  フォルダ名
+                </label>
+                <input
+                  type="text"
+                  required
+                  maxLength={255}
+                  value={folderNameInput}
+                  onChange={(e) => setFolderNameInput(e.target.value)}
+                  placeholder="例: 設計資料"
+                  aria-label="フォルダ名"
+                  autoFocus
+                  className="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-sm"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-600 mb-1">
+                  親フォルダ
+                </label>
+                <select
+                  value={folderParentInput}
+                  onChange={(e) => setFolderParentInput(e.target.value)}
+                  aria-label="親フォルダ"
+                  className="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-sm"
+                >
+                  <option value="">ルート（最上位）</option>
+                  {folderSelectOptions.map((opt) => (
+                    <option key={opt.id} value={String(opt.id)}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setFolderModal(null)}
+                className="rounded-lg border border-slate-300 px-4 py-1.5 text-sm text-slate-700 hover:bg-slate-50"
+              >
+                キャンセル
+              </button>
+              <button
+                type="submit"
+                disabled={savingFolder || !folderNameInput.trim()}
+                className="rounded-lg bg-slate-900 px-4 py-1.5 text-sm font-medium text-white hover:bg-slate-800 disabled:opacity-50"
+              >
+                {savingFolder ? "保存中..." : "保存"}
+              </button>
+            </div>
+          </form>
         </div>
       )}
 
@@ -646,8 +1603,8 @@ export function FilesPage() {
                 </h2>
                 {selectedDetail && (
                   <p className="mt-0.5 text-xs text-slate-500">
-                    {selectedDetail.content_type} ・ {(selectedDetail.file_size / 1024).toFixed(1)} KB ・ 登録:{" "}
-                    {new Date(selectedDetail.created_at).toLocaleString("ja-JP")}
+                    {selectedDetail.content_type} ・ {(selectedDetail.file_size / 1024).toFixed(1)}{" "}
+                    KB ・ 登録: {new Date(selectedDetail.created_at).toLocaleString("ja-JP")}
                   </p>
                 )}
               </div>
@@ -680,7 +1637,10 @@ export function FilesPage() {
                     </button>
                   </div>
                   <a
-                    href={api.getFileDownloadUrl(selectedDetail.id, selectedDetail.original_filename)}
+                    href={api.getFileDownloadUrl(
+                      selectedDetail.id,
+                      selectedDetail.original_filename,
+                    )}
                     className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-blue-700"
                   >
                     <Download className="h-3.5 w-3.5" />
@@ -688,8 +1648,26 @@ export function FilesPage() {
                   </a>
                 </div>
 
-                {/* File Description Editor */}
+                {/* Folder & Description Editor */}
                 <form onSubmit={handleSaveDescription} className="space-y-3">
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-600 mb-1">
+                      所属フォルダ
+                    </label>
+                    <select
+                      value={editFolderId}
+                      onChange={(e) => setEditFolderId(e.target.value)}
+                      aria-label="所属フォルダ"
+                      className="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-sm"
+                    >
+                      <option value="">ルート（未分類）</option>
+                      {allFolderSelectOptions.map((opt) => (
+                        <option key={opt.id} value={String(opt.id)}>
+                          {opt.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
                   <MarkdownEditor
                     key={selectedDetail.id}
                     label="ファイルの説明（Markdown 対応）"
@@ -703,7 +1681,7 @@ export function FilesPage() {
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <button
                       type="button"
-                      onClick={() => void handleDelete(selectedDetail)}
+                      onClick={() => void handleDeleteFile(selectedDetail)}
                       className="inline-flex items-center gap-1.5 rounded-lg border border-red-200 px-3 py-1.5 text-sm font-medium text-red-600 hover:bg-red-50"
                     >
                       <Trash2 className="h-4 w-4" aria-hidden="true" />
@@ -722,7 +1700,7 @@ export function FilesPage() {
                         disabled={savingDesc}
                         className="rounded-lg bg-blue-600 px-4 py-1.5 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-50"
                       >
-                        {savingDesc ? "保存中..." : "説明を保存"}
+                        {savingDesc ? "保存中..." : "変更を保存"}
                       </button>
                     </div>
                   </div>
@@ -796,7 +1774,10 @@ export function FilesPage() {
                                     type="button"
                                     disabled={savingRef}
                                     onClick={() =>
-                                      void handleSaveReferenceDescription(targetType, ref.attachment_id)
+                                      void handleSaveReferenceDescription(
+                                        targetType,
+                                        ref.attachment_id,
+                                      )
                                     }
                                     className="rounded-lg bg-blue-600 px-3 py-1 text-xs font-medium text-white hover:bg-blue-700 disabled:opacity-50"
                                   >
@@ -823,7 +1804,7 @@ export function FilesPage() {
         </div>
       )}
 
-      {/* Force Delete Confirm Modal */}
+      {/* Force Delete File Confirm Modal */}
       {forceTarget && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4"
@@ -835,7 +1816,8 @@ export function FilesPage() {
             <p className="text-sm text-slate-600">
               「{forceTarget.original_filename}」は現在{" "}
               <strong>{forceTarget.reference_count} 件</strong> のタスクまたは作業項目から参照されています。
-              削除するとすべての添付リンクが解除され、ファイルはゴミ箱へ移動します（{TRASH_RETENTION_DAYS}日間保持され、復元できます）。
+              削除するとすべての添付リンクが解除され、ファイルはゴミ箱へ移動します（
+              {TRASH_RETENTION_DAYS}日間保持され、復元できます）。
             </p>
             <div className="flex justify-end gap-2">
               <button
@@ -852,7 +1834,49 @@ export function FilesPage() {
                   if (selectedDetail?.id === forceTarget.id) setSelectedDetail(null);
                   setForceTarget(null);
                   setNotice("参照リンクを解除し、ファイルをゴミ箱へ移動しました。");
-                  await Promise.all([loadFiles(), loadTrash()]);
+                  await Promise.all([loadFilesAndFolders(), loadTrash()]);
+                }}
+                className="rounded-lg bg-red-600 px-4 py-1.5 text-sm font-medium text-white hover:bg-red-700"
+              >
+                リンク解除してゴミ箱へ移動
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Force Delete Folder Confirm Modal */}
+      {forceFolderTarget && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4"
+          role="dialog"
+          aria-modal="true"
+        >
+          <div className="w-full max-w-md rounded-2xl bg-white p-6 shadow-xl space-y-4">
+            <h2 className="text-base font-bold text-red-700">参照中ファイルを含むフォルダの削除確認</h2>
+            <p className="text-sm text-slate-600">
+              フォルダ「{forceFolderTarget.folder.name}」の配下には、タスクまたは作業項目から参照されているファイルが{" "}
+              <strong>{forceFolderTarget.inUseFileCount} 件</strong> 含まれています。
+              削除するとすべての添付リンクが解除され、フォルダと配下のファイルはゴミ箱へ移動します（
+              {TRASH_RETENTION_DAYS}日間保持され、復元できます）。
+            </p>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setForceFolderTarget(null)}
+                className="rounded-lg border border-slate-300 px-4 py-1.5 text-sm"
+              >
+                キャンセル
+              </button>
+              <button
+                type="button"
+                onClick={async () => {
+                  await api.deleteFileFolder(forceFolderTarget.folder.id, true);
+                  setForceFolderTarget(null);
+                  setNotice(
+                    `参照リンクを解除し、フォルダ「${forceFolderTarget.folder.name}」をゴミ箱へ移動しました。`,
+                  );
+                  await Promise.all([loadFilesAndFolders(), loadTrash()]);
                 }}
                 className="rounded-lg bg-red-600 px-4 py-1.5 text-sm font-medium text-white hover:bg-red-700"
               >

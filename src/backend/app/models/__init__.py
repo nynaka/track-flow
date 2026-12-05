@@ -1,5 +1,5 @@
 from app.models.comment import TaskComment, WorkItemComment
-from app.models.file import StoredFile, TaskAttachment, WorkItemAttachment
+from app.models.file import FileFolder, StoredFile, TaskAttachment, WorkItemAttachment
 from app.models.ledger import (
     ChecklistItem,
     LessonLearned,
@@ -17,6 +17,7 @@ __all__ = [
     "WorkItem",
     "TaskComment",
     "WorkItemComment",
+    "FileFolder",
     "StoredFile",
     "TaskAttachment",
     "WorkItemAttachment",

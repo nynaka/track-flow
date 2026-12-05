@@ -88,15 +88,16 @@ def test_file_upload_deduplication_and_conflict(
     assert r_del_ref.status_code == 409
     assert r_del_ref.json()["error"]["code"] == "FILE_IN_USE"
 
-    # Unlink att2 -> becomes orphan -> cleanup moves to trash (physical file preserved until purge)
+    # Unlink att2 -> becomes orphan -> orphans_only filter works; bulk /files/orphans removed
     assert client.delete(f"/api/v1/attachments/{att2['id']}").status_code == 204
     orphans = client.get("/api/v1/files", params={"orphans_only": True}).json()
     assert len(orphans) == 1
     assert orphans[0]["reference_count"] == 0
 
-    cleanup = client.delete("/api/v1/files/orphans")
-    assert cleanup.status_code == 200
-    assert cleanup.json()["deleted_count"] == 1
+    assert client.delete("/api/v1/files/orphans").status_code in (404, 405, 422)
+
+    # Individual delete moves orphan to trash (physical file preserved until purge)
+    assert client.delete(f"/api/v1/files/{att1['file_id']}").status_code == 204
     assert stored_path.exists()
 
     # Permanent delete from trash removes DB & physical file
@@ -228,8 +229,6 @@ def test_task_attachments_crud_dedup_and_orphan_protection(
     assert client.delete(f"/api/v1/attachments/{r_wi.json()['id']}").status_code == 204
     orphans = client.get("/api/v1/files", params={"orphans_only": True}).json()
     assert orphans == []
-    cleanup = client.delete("/api/v1/files/orphans").json()
-    assert cleanup["deleted_count"] == 0
 
     # Normal delete of task-referenced file -> 409
     assert client.delete(f"/api/v1/files/{att1['file_id']}").status_code == 409
@@ -284,3 +283,150 @@ def test_stored_file_description_update_and_search(client: TestClient) -> None:
     # Nonexistent file -> 404
     assert client.patch("/api/v1/files/999999", json={"description": "x"}).status_code == 404
     assert t1 is not None
+
+
+def test_file_folders_crud_nesting_move_and_trash(
+    client: TestClient, test_settings: Settings
+) -> None:
+    _, w1, _ = _setup_two_work_items(client)
+
+    # Create hierarchical folders
+    root_a = client.post("/api/v1/file-folders", json={"name": "設計資料"}).json()
+    root_b = client.post("/api/v1/file-folders", json={"name": "アーカイブ"}).json()
+    child_a = client.post(
+        "/api/v1/file-folders", json={"name": "API設計", "parent_id": root_a["id"]}
+    ).json()
+
+    folders = client.get("/api/v1/file-folders").json()
+    assert {f["id"] for f in folders} == {root_a["id"], root_b["id"], child_a["id"]}
+
+    # Circular reference blocked: self & descendant
+    r_self = client.patch(
+        f"/api/v1/file-folders/{root_a['id']}", json={"parent_id": root_a["id"]}
+    )
+    assert r_self.status_code == 400
+    assert r_self.json()["error"]["code"] == "CIRCULAR_REFERENCE"
+
+    r_cycle = client.patch(
+        f"/api/v1/file-folders/{root_a['id']}", json={"parent_id": child_a["id"]}
+    )
+    assert r_cycle.status_code == 400
+    assert r_cycle.json()["error"]["code"] == "CIRCULAR_REFERENCE"
+
+    # Move child_a under root_b and rename
+    r_move_folder = client.patch(
+        f"/api/v1/file-folders/{child_a['id']}",
+        json={"name": "旧API設計", "parent_id": root_b["id"]},
+    )
+    assert r_move_folder.status_code == 200
+    assert r_move_folder.json()["parent_id"] == root_b["id"]
+    assert r_move_folder.json()["name"] == "旧API設計"
+
+    # Upload a file and move it into child_a
+    payload = b"folder test file payload"
+    expected_hash = hashlib.sha256(payload).hexdigest()
+    stored_path = test_settings.upload_dir / expected_hash[:2] / expected_hash[2:4] / expected_hash
+    up = client.post(
+        f"/api/v1/work-items/{w1}/attachments",
+        files={"file": ("api.yaml", payload, "text/yaml")},
+        data={"description": "API spec"},
+    ).json()
+    file_id = up["file_id"]
+
+    # Initially at root (folder_id is None)
+    assert client.get(f"/api/v1/files/{file_id}").json()["folder_id"] is None
+
+    # Move file into child_a
+    r_move_file = client.patch(f"/api/v1/files/{file_id}", json={"folder_id": child_a["id"]})
+    assert r_move_file.status_code == 200
+    assert r_move_file.json()["folder_id"] == child_a["id"]
+    assert [a["id"] for a in r_move_file.json()["ancestors"]] == [root_b["id"], child_a["id"]]
+
+    # Moving to nonexistent folder -> 404
+    assert client.patch(f"/api/v1/files/{file_id}", json={"folder_id": 999999}).status_code == 404
+
+    # Deleting root_b while file inside child_a is referenced -> 409 FILE_IN_USE
+    r_del_in_use = client.delete(f"/api/v1/file-folders/{root_b['id']}")
+    assert r_del_in_use.status_code == 409
+    assert r_del_in_use.json()["error"]["code"] == "FILE_IN_USE"
+
+    # Unlink attachment, then delete root_b -> moves root_b, child_a, and file to trash
+    assert client.delete(f"/api/v1/attachments/{up['id']}").status_code == 204
+    assert client.delete(f"/api/v1/file-folders/{root_b['id']}").status_code == 204
+    assert stored_path.exists()
+
+    assert [f["id"] for f in client.get("/api/v1/file-folders").json()] == [root_a["id"]]
+    assert client.get("/api/v1/files").json() == []
+
+    trashed_folders = client.get("/api/v1/file-folders/trash").json()
+    assert {f["id"] for f in trashed_folders} == {root_b["id"], child_a["id"]}
+    trashed_files = client.get("/api/v1/files/trash").json()
+    assert [f["id"] for f in trashed_files] == [file_id]
+
+    # Restoring file while its folder is trashed promotes file to root
+    r_restore_file = client.post(f"/api/v1/files/{file_id}/restore")
+    assert r_restore_file.status_code == 200
+    assert r_restore_file.json()["folder_id"] is None
+
+    # Restore root_b -> restores root_b and child_a
+    r_restore_folder = client.post(f"/api/v1/file-folders/{root_b['id']}/restore")
+    assert r_restore_folder.status_code == 200
+    assert {f["id"] for f in client.get("/api/v1/file-folders").json()} == {
+        root_a["id"],
+        root_b["id"],
+        child_a["id"],
+    }
+
+    # Move file back into child_a, delete root_b, then purge via /files/trash/purge
+    r_move_back = client.patch(f"/api/v1/files/{file_id}", json={"folder_id": child_a["id"]})
+    assert r_move_back.status_code == 200
+    assert client.delete(f"/api/v1/file-folders/{root_b['id']}").status_code == 204
+    r_purge = client.post(
+        "/api/v1/files/trash/purge",
+        json={"file_ids": [], "folder_ids": [root_b["id"]]},
+    )
+    assert r_purge.status_code == 200
+    assert r_purge.json()["deleted_folders"] >= 1
+    assert r_purge.json()["deleted_count"] == 1
+    assert not stored_path.exists()
+    assert client.get("/api/v1/file-folders/trash").json() == []
+    assert client.get("/api/v1/files/trash").json() == []
+
+
+def test_file_folders_preserved_across_backup_roundtrip(client: TestClient) -> None:
+    _, w1, _ = _setup_two_work_items(client)
+    parent = client.post("/api/v1/file-folders", json={"name": "資料"}).json()
+    child = client.post(
+        "/api/v1/file-folders", json={"name": "仕様書", "parent_id": parent["id"]}
+    ).json()
+    up = client.post(
+        f"/api/v1/work-items/{w1}/attachments",
+        files={"file": ("spec.md", b"# Spec", "text/markdown")},
+        data={"description": "Spec doc"},
+    ).json()
+    assert (
+        client.patch(f"/api/v1/files/{up['file_id']}", json={"folder_id": child["id"]}).status_code
+        == 200
+    )
+
+    exported = client.get("/api/v1/export", params={"format": "json"})
+    assert exported.status_code == 200
+    bundle = exported.json()
+    assert bundle["manifest"]["format_version"] == "2.4"
+    assert bundle["manifest"]["counts"]["file_folders"] == 2
+    assert len(bundle["data"]["file_folders"]) == 2
+    assert bundle["data"]["stored_files"][0]["folder_id"] == child["id"]
+
+    r_imp = client.post(
+        "/api/v1/import",
+        params={"mode": "replace"},
+        files={"file": ("backup.json", exported.content, "application/json")},
+    )
+    assert r_imp.status_code == 200
+    restored_folders = client.get("/api/v1/file-folders").json()
+    assert {f["name"] for f in restored_folders} == {"資料", "仕様書"}
+    restored_files = client.get("/api/v1/files").json()
+    assert len(restored_files) == 1
+    assert restored_files[0]["folder_id"] is not None
+    detail = client.get(f"/api/v1/files/{restored_files[0]['id']}").json()
+    assert [a["name"] for a in detail["ancestors"]] == ["資料", "仕様書"]

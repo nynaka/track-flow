@@ -126,8 +126,33 @@ export interface FileReference {
   description: string;
 }
 
+export interface FileFolder {
+  id: number;
+  parent_id: number | null;
+  name: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface FileFolderAncestor {
+  id: number;
+  name: string;
+}
+
+export interface TrashedFileFolder {
+  id: number;
+  parent_id: number | null;
+  name: string;
+  folder_path: string;
+  deleted_at: string;
+  expires_at: string;
+  created_at: string;
+  updated_at: string;
+}
+
 export interface StoredFile {
   id: number;
+  folder_id: number | null;
   sha256_hash: string;
   original_filename: string;
   description: string;
@@ -138,6 +163,7 @@ export interface StoredFile {
 }
 
 export interface StoredFileDetail extends StoredFile {
+  ancestors?: FileFolderAncestor[];
   references: FileReference[];
 }
 
@@ -146,6 +172,7 @@ export interface ExportCounts {
   work_items: number;
   task_comments: number;
   work_item_comments: number;
+  file_folders?: number;
   stored_files: number;
   work_item_attachments: number;
   task_attachments?: number;
@@ -239,6 +266,8 @@ export interface NoteTrashPurgeResult {
 
 export interface TrashedFile {
   id: number;
+  folder_id?: number | null;
+  folder_path?: string;
   sha256_hash: string;
   original_filename: string;
   description: string;

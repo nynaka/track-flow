@@ -10,12 +10,16 @@ from app.schemas.file import (
     AttachmentLinkRequest,
     AttachmentRead,
     AttachmentUpdate,
+    FileFolderCreate,
+    FileFolderRead,
+    FileFolderUpdate,
     FileTrashPurgeRequest,
     OrphanCleanupResult,
     StoredFileDetail,
     StoredFileRead,
     StoredFileUpdate,
     TaskAttachmentRead,
+    TrashedFileFolderRead,
     TrashedFileRead,
 )
 from app.services import file_service
@@ -161,16 +165,93 @@ def purge_file_trash(
     return file_service.purge_file_trash(db, settings, payload)
 
 
-@router.delete(
-    "/files/orphans",
-    response_model=OrphanCleanupResult,
-    summary="未参照ファイルを一括でゴミ箱へ移動",
+@router.get(
+    "/file-folders",
+    response_model=list[FileFolderRead],
+    summary="ファイル管理フォルダ一覧",
 )
-def cleanup_orphans(
+def list_file_folders(
     db: Session = Depends(get_db),
     settings: Settings = Depends(get_settings),
-) -> OrphanCleanupResult:
-    return file_service.cleanup_orphan_files(db, settings)
+) -> list[FileFolderRead]:
+    return file_service.list_file_folders(db, settings=settings)
+
+
+@router.post(
+    "/file-folders",
+    response_model=FileFolderRead,
+    status_code=status.HTTP_201_CREATED,
+    summary="ファイル管理フォルダ作成",
+)
+def create_file_folder(
+    payload: FileFolderCreate,
+    db: Session = Depends(get_db),
+) -> FileFolderRead:
+    return file_service.create_file_folder(db, payload)
+
+
+@router.get(
+    "/file-folders/trash",
+    response_model=list[TrashedFileFolderRead],
+    summary="ゴミ箱ファイルフォルダ一覧",
+)
+def list_trashed_file_folders(
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+) -> list[TrashedFileFolderRead]:
+    return file_service.list_trashed_file_folders(db, settings)
+
+
+@router.patch(
+    "/file-folders/{folder_id}",
+    response_model=FileFolderRead,
+    summary="ファイル管理フォルダ名・親フォルダ更新",
+)
+def update_file_folder(
+    folder_id: int,
+    payload: FileFolderUpdate,
+    db: Session = Depends(get_db),
+) -> FileFolderRead:
+    return file_service.update_file_folder(db, folder_id, payload)
+
+
+@router.delete(
+    "/file-folders/{folder_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    summary="ファイル管理フォルダをゴミ箱へ移動",
+)
+def delete_file_folder(
+    folder_id: int,
+    force: bool = Query(default=False, description="配下の参照リンクも解除してゴミ箱へ移動"),
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+) -> None:
+    file_service.delete_file_folder(db, settings, folder_id, force=force)
+
+
+@router.post(
+    "/file-folders/{folder_id}/restore",
+    response_model=FileFolderRead,
+    summary="ゴミ箱からファイル管理フォルダを復元",
+)
+def restore_file_folder(
+    folder_id: int,
+    db: Session = Depends(get_db),
+) -> FileFolderRead:
+    return file_service.restore_file_folder(db, folder_id)
+
+
+@router.delete(
+    "/file-folders/{folder_id}/permanent",
+    status_code=status.HTTP_204_NO_CONTENT,
+    summary="ゴミ箱のファイル管理フォルダを永続削除",
+)
+def permanently_delete_file_folder(
+    folder_id: int,
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+) -> None:
+    file_service.permanently_delete_file_folder(db, settings, folder_id)
 
 
 @router.get("/files/{file_id}", response_model=StoredFileDetail, summary="ファイル詳細・参照元一覧")
@@ -181,7 +262,7 @@ def get_file_detail(file_id: int, db: Session = Depends(get_db)) -> StoredFileDe
 @router.patch(
     "/files/{file_id}",
     response_model=StoredFileDetail,
-    summary="アップロード済みファイルの説明更新",
+    summary="アップロード済みファイルの説明・フォルダ更新",
 )
 def update_file(
     file_id: int,

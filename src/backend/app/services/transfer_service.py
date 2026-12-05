@@ -13,7 +13,7 @@ from sqlalchemy.orm import Session
 from app.core.config import Settings
 from app.core.exceptions import AppError
 from app.models.comment import TaskComment, WorkItemComment
-from app.models.file import StoredFile, TaskAttachment, WorkItemAttachment
+from app.models.file import FileFolder, StoredFile, TaskAttachment, WorkItemAttachment
 from app.models.ledger import (
     ChecklistItem,
     ChecklistPhase,
@@ -38,6 +38,7 @@ from app.schemas.transfer import (
     ExportChecklistItemRecord,
     ExportCounts,
     ExportData,
+    ExportFileFolderRecord,
     ExportLessonLearnedRecord,
     ExportManifest,
     ExportNoteFolderRecord,
@@ -58,7 +59,7 @@ from app.schemas.transfer import (
 )
 from app.services.file_service import compute_relative_storage_path, sanitize_filename
 
-SUPPORTED_FORMAT_VERSION = "2.3"
+SUPPORTED_FORMAT_VERSION = "2.4"
 ACCEPTED_FORMAT_VERSIONS = {
     "1.0",
     "1.1",
@@ -74,6 +75,7 @@ ACCEPTED_FORMAT_VERSIONS = {
     "2.1",
     "2.2",
     "2.3",
+    "2.4",
 }
 
 
@@ -82,6 +84,7 @@ def build_export_bundle(db: Session, includes_files: bool) -> ExportBundle:
     work_items = db.scalars(select(WorkItem).order_by(WorkItem.id)).all()
     task_comments = db.scalars(select(TaskComment).order_by(TaskComment.id)).all()
     work_item_comments = db.scalars(select(WorkItemComment).order_by(WorkItemComment.id)).all()
+    file_folders = db.scalars(select(FileFolder).order_by(FileFolder.id)).all()
     stored_files = db.scalars(select(StoredFile).order_by(StoredFile.id)).all()
     attachments = db.scalars(select(WorkItemAttachment).order_by(WorkItemAttachment.id)).all()
     task_attachments = db.scalars(select(TaskAttachment).order_by(TaskAttachment.id)).all()
@@ -155,9 +158,21 @@ def build_export_bundle(db: Session, includes_files: bool) -> ExportBundle:
             )
             for c in work_item_comments
         ],
+        file_folders=[
+            ExportFileFolderRecord(
+                id=ff.id,
+                parent_id=ff.parent_id,
+                name=ff.name,
+                deleted_at=ff.deleted_at,
+                created_at=ff.created_at,
+                updated_at=ff.updated_at,
+            )
+            for ff in file_folders
+        ],
         stored_files=[
             ExportStoredFileRecord(
                 id=f.id,
+                folder_id=f.folder_id,
                 sha256_hash=f.sha256_hash,
                 original_filename=f.original_filename,
                 description=f.description,
@@ -327,6 +342,7 @@ def build_export_bundle(db: Session, includes_files: bool) -> ExportBundle:
             work_items=len(data.work_items),
             task_comments=len(data.task_comments),
             work_item_comments=len(data.work_item_comments),
+            file_folders=len(data.file_folders),
             stored_files=len(data.stored_files),
             work_item_attachments=len(data.work_item_attachments),
             task_attachments=len(data.task_attachments),
@@ -513,10 +529,31 @@ def _validate_bundle_integrity(
             )
         seen_task_att_pairs.add(t_pair)
 
+    # File folders cycle & reference checks
+    file_folder_map = {ff.id: ff for ff in data.file_folders}
+    if len(file_folder_map) != len(data.file_folders):
+        errors.append("ファイルフォルダIDが重複しています。")
+    for ff in data.file_folders:
+        if ff.parent_id is not None and ff.parent_id not in file_folder_map:
+            errors.append(
+                f"ファイルフォルダ {ff.id} の親フォルダ {ff.parent_id} が存在しません。"
+            )
+        visited_ff: set[int] = {ff.id}
+        curr_ff = ff.parent_id
+        while curr_ff is not None:
+            if curr_ff in visited_ff:
+                errors.append(f"ファイルフォルダ {ff.id} に親子関係の循環参照が検出されました。")
+                break
+            visited_ff.add(curr_ff)
+            parent_ff = file_folder_map.get(curr_ff)
+            curr_ff = parent_ff.parent_id if parent_ff else None
+
     existing_hashes = set(db.scalars(select(StoredFile.sha256_hash)).all())
     duplicate_files_count = 0
 
     for sf in data.stored_files:
+        if sf.folder_id is not None and sf.folder_id not in file_folder_map:
+            errors.append(f"ファイル {sf.id} の所属フォルダ {sf.folder_id} が存在しません。")
         if sf.sha256_hash in existing_hashes:
             duplicate_files_count += 1
         if sf.sha256_hash in file_blobs:
@@ -610,6 +647,7 @@ def _validate_bundle_integrity(
         work_items=len(data.work_items),
         task_comments=len(data.task_comments),
         work_item_comments=len(data.work_item_comments),
+        file_folders=len(data.file_folders),
         stored_files=len(data.stored_files),
         work_item_attachments=len(data.work_item_attachments),
         task_attachments=len(data.task_attachments),
@@ -687,6 +725,7 @@ def execute_import_bytes(
             db.execute(delete(WorkItem))
             db.execute(delete(Task))
             db.execute(delete(StoredFile))
+            db.execute(delete(FileFolder))
             db.execute(delete(NoteVersion))
             db.execute(delete(Note))
             db.execute(delete(NoteFolder))
@@ -769,7 +808,29 @@ def execute_import_bytes(
             db.flush()
             wc_id_map[wc.id] = model_wc.id
 
-        # 4. Stored files (deduplicate by sha256_hash, never overwrite existing disk file)
+        # 4. File folders & stored files
+        ff_id_map: dict[int, int] = {}
+        new_file_folders: dict[int, FileFolder] = {}
+        for ff in data.file_folders:
+            now = utcnow()
+            model_ff = FileFolder(
+                parent_id=None,
+                name=ff.name,
+                deleted_at=ff.deleted_at,
+                created_at=ff.created_at or now,
+                updated_at=ff.updated_at or now,
+            )
+            db.add(model_ff)
+            db.flush()
+            ff_id_map[ff.id] = model_ff.id
+            new_file_folders[ff.id] = model_ff
+
+        for ff in data.file_folders:
+            if ff.parent_id is not None:
+                new_file_folders[ff.id].parent_id = ff_id_map[ff.parent_id]
+        db.flush()
+
+        # Stored files (deduplicate by sha256_hash, never overwrite existing disk file)
         file_id_map: dict[int, int] = {}
         existing_by_hash = {sf.sha256_hash: sf for sf in db.scalars(select(StoredFile)).all()}
         for sf in data.stored_files:
@@ -786,6 +847,7 @@ def execute_import_bytes(
                 newly_written_paths.append(phys_path)
 
             model_sf = StoredFile(
+                folder_id=ff_id_map[sf.folder_id] if sf.folder_id is not None else None,
                 sha256_hash=sf.sha256_hash,
                 stored_path=rel_path,
                 original_filename=sanitize_filename(sf.original_filename),

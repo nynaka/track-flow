@@ -7,11 +7,59 @@ from app.core.database import Base
 from app.models.task import utcnow
 
 
-class StoredFile(Base):
-    __tablename__ = "stored_files"
-    __table_args__ = (Index("idx_stored_files_deleted_at", "deleted_at"),)
+class FileFolder(Base):
+    __tablename__ = "file_folders"
+    __table_args__ = (
+        Index("idx_file_folders_parent_id", "parent_id"),
+        Index("idx_file_folders_deleted_at", "deleted_at"),
+    )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    parent_id: Mapped[int | None] = mapped_column(
+        Integer,
+        ForeignKey("file_folders.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    name: Mapped[str] = mapped_column(String(255), nullable=False)
+    deleted_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True, default=None
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utcnow
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utcnow, onupdate=utcnow
+    )
+
+    parent: Mapped["FileFolder | None"] = relationship(
+        "FileFolder", remote_side=[id], back_populates="children"
+    )
+    children: Mapped[list["FileFolder"]] = relationship(
+        "FileFolder",
+        back_populates="parent",
+        passive_deletes=True,
+    )
+    files: Mapped[list["StoredFile"]] = relationship(
+        "StoredFile",
+        back_populates="folder",
+        passive_deletes=True,
+    )
+
+
+class StoredFile(Base):
+    __tablename__ = "stored_files"
+    __table_args__ = (
+        Index("idx_stored_files_deleted_at", "deleted_at"),
+        Index("idx_stored_files_folder_id", "folder_id"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    folder_id: Mapped[int | None] = mapped_column(
+        Integer,
+        ForeignKey("file_folders.id", ondelete="SET NULL"),
+        nullable=True,
+        default=None,
+    )
     sha256_hash: Mapped[str] = mapped_column(String(64), nullable=False, unique=True)
     stored_path: Mapped[str] = mapped_column(String(255), nullable=False, unique=True)
     original_filename: Mapped[str] = mapped_column(String(255), nullable=False)
@@ -25,6 +73,7 @@ class StoredFile(Base):
         DateTime(timezone=True), nullable=False, default=utcnow
     )
 
+    folder: Mapped["FileFolder | None"] = relationship("FileFolder", back_populates="files")
     attachments: Mapped[list["WorkItemAttachment"]] = relationship(
         "WorkItemAttachment",
         back_populates="stored_file",

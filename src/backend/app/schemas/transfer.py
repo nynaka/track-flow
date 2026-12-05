@@ -80,8 +80,18 @@ class ExportWorkItemCommentRecord(BaseModel):
     updated_at: datetime | None = None
 
 
+class ExportFileFolderRecord(BaseModel):
+    id: int
+    parent_id: int | None = None
+    name: str = Field(min_length=1, max_length=255)
+    deleted_at: datetime | None = None
+    created_at: datetime | None = None
+    updated_at: datetime | None = None
+
+
 class ExportStoredFileRecord(BaseModel):
     id: int
+    folder_id: int | None = None
     sha256_hash: str = Field(min_length=64, max_length=64)
     original_filename: str = Field(min_length=1, max_length=255)
     description: str = ""
@@ -223,6 +233,7 @@ class ExportCounts(BaseModel):
     work_items: int = 0
     task_comments: int = 0
     work_item_comments: int = 0
+    file_folders: int = 0
     stored_files: int = 0
     work_item_attachments: int = 0
     task_attachments: int = 0
@@ -238,7 +249,7 @@ class ExportCounts(BaseModel):
 
 
 class ExportManifest(BaseModel):
-    format_version: str = "2.1"
+    format_version: str = "2.4"
     app: str = "track-flow"
     exported_at: datetime | None = None
     includes_files: bool = False
@@ -250,6 +261,7 @@ class ExportData(BaseModel):
     work_items: list[ExportWorkItemRecord] = []
     task_comments: list[ExportTaskCommentRecord] = []
     work_item_comments: list[ExportWorkItemCommentRecord] = []
+    file_folders: list[ExportFileFolderRecord] = []
     stored_files: list[ExportStoredFileRecord] = []
     work_item_attachments: list[ExportAttachmentRecord] = []
     task_attachments: list[ExportTaskAttachmentRecord] = []

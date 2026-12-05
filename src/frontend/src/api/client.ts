@@ -6,6 +6,7 @@ import type {
   ChecklistPhase,
   CommentSourceType,
   CommentTag,
+  FileFolder,
   ImportResult,
   ImportValidationResult,
   LessonCategory,
@@ -37,6 +38,7 @@ import type {
   TaskSummary,
   TaskZipImportResult,
   TrashedFile,
+  TrashedFileFolder,
   WorkItemComment,
   WorkItemDetail,
 } from "../types/api";
@@ -349,6 +351,39 @@ export const api = {
   unlinkTaskAttachment(attachmentId: number): Promise<void> {
     return request<void>(`/task-attachments/${attachmentId}`, { method: "DELETE" });
   },
+  listFileFolders(): Promise<FileFolder[]> {
+    return request<FileFolder[]>("/file-folders");
+  },
+  createFileFolder(payload: { name: string; parent_id?: number | null }): Promise<FileFolder> {
+    return request<FileFolder>("/file-folders", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+  },
+  updateFileFolder(
+    folderId: number,
+    payload: { name?: string; parent_id?: number | null },
+  ): Promise<FileFolder> {
+    return request<FileFolder>(`/file-folders/${folderId}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+  },
+  deleteFileFolder(folderId: number, force = false): Promise<void> {
+    const suffix = force ? "?force=true" : "";
+    return request<void>(`/file-folders/${folderId}${suffix}`, { method: "DELETE" });
+  },
+  listTrashedFileFolders(): Promise<TrashedFileFolder[]> {
+    return request<TrashedFileFolder[]>("/file-folders/trash");
+  },
+  restoreFileFolder(folderId: number): Promise<FileFolder> {
+    return request<FileFolder>(`/file-folders/${folderId}/restore`, { method: "POST" });
+  },
+  permanentlyDeleteFileFolder(folderId: number): Promise<void> {
+    return request<void>(`/file-folders/${folderId}/permanent`, { method: "DELETE" });
+  },
   listFiles(params?: { q?: string; content_type?: string; orphans_only?: boolean }): Promise<StoredFile[]> {
     const qs = new URLSearchParams();
     if (params?.q) qs.set("q", params.q);
@@ -360,7 +395,10 @@ export const api = {
   getFileDetail(fileId: number): Promise<StoredFileDetail> {
     return request<StoredFileDetail>(`/files/${fileId}`);
   },
-  updateFile(fileId: number, payload: { description: string }): Promise<StoredFileDetail> {
+  updateFile(
+    fileId: number,
+    payload: { description?: string; folder_id?: number | null },
+  ): Promise<StoredFileDetail> {
     return request<StoredFileDetail>(`/files/${fileId}`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
@@ -375,11 +413,6 @@ export const api = {
     const suffix = force ? "?force=true" : "";
     return request<void>(`/files/${fileId}${suffix}`, { method: "DELETE" });
   },
-  cleanupOrphanFiles(): Promise<{ deleted_count: number; freed_bytes: number }> {
-    return request<{ deleted_count: number; freed_bytes: number }>("/files/orphans", {
-      method: "DELETE",
-    });
-  },
   listTrashedFiles(): Promise<TrashedFile[]> {
     return request<TrashedFile[]>("/files/trash");
   },
@@ -389,12 +422,18 @@ export const api = {
   permanentlyDeleteFile(fileId: number): Promise<void> {
     return request<void>(`/files/${fileId}/permanent`, { method: "DELETE" });
   },
-  purgeFileTrash(fileIds: number[]): Promise<{ deleted_count: number; freed_bytes: number }> {
-    return request<{ deleted_count: number; freed_bytes: number }>("/files/trash/purge", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ file_ids: fileIds }),
-    });
+  purgeFileTrash(
+    fileIds: number[],
+    folderIds: number[] = [],
+  ): Promise<{ deleted_count: number; freed_bytes: number; deleted_folders?: number }> {
+    return request<{ deleted_count: number; freed_bytes: number; deleted_folders?: number }>(
+      "/files/trash/purge",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ file_ids: fileIds, folder_ids: folderIds }),
+      },
+    );
   },
 
   // Export & Import

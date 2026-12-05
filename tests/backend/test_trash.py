@@ -168,9 +168,9 @@ def test_file_trash_restore_reupload_permanent_delete_and_auto_purge(
     assert r_restore.status_code == 200
     assert r_restore.json()["id"] == f1_id
 
-    # Move both to trash via orphan cleanup
-    cleanup = client.delete("/api/v1/files/orphans").json()
-    assert cleanup["deleted_count"] == 2
+    # Move both to trash individually
+    assert client.delete(f"/api/v1/files/{f1_id}").status_code == 204
+    assert client.delete(f"/api/v1/files/{f2_id}").status_code == 204
     assert path1.exists()
     assert path2.exists()
 
@@ -200,7 +200,7 @@ def test_trash_deleted_at_preserved_across_json_backup_roundtrip(client: TestCli
     exported = client.get("/api/v1/export", params={"format": "json"})
     assert exported.status_code == 200
     bundle = exported.json()
-    assert bundle["manifest"]["format_version"] == "2.3"
+    assert bundle["manifest"]["format_version"] == "2.4"
     assert len(bundle["data"]["notes"]) == 1
     assert bundle["data"]["notes"][0]["deleted_at"] is not None
 

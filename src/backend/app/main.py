@@ -11,6 +11,7 @@ from app.core.database import Base, init_engine
 from app.core.exceptions import register_exception_handlers
 from app.models import (  # noqa: F401
     ChecklistItem,
+    FileFolder,
     LessonLearned,
     Note,
     NoteFolder,
