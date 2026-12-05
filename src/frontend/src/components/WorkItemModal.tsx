@@ -1,19 +1,40 @@
-import { Download, Link2, Paperclip, Trash2, Upload, X } from "lucide-react";
+import {
+  ArrowLeft,
+  BookOpen,
+  Download,
+  ExternalLink,
+  Keyboard,
+  Link2,
+  Paperclip,
+  Trash2,
+  Upload,
+  X,
+} from "lucide-react";
 import { useEffect, useState } from "react";
 import { api, ApiError } from "../api/client";
 import type { CommentTag, Priority, StoredFile, WorkItemDetail } from "../types/api";
 import { PRIORITIES, getPriorityLabel } from "../utils/priority";
+import { openWorkItemPopout } from "../utils/workItemPopout";
 import { CommentTagBadges, CommentTagSelector } from "./CommentTagSelector";
 import { MarkdownEditor } from "./MarkdownEditor";
+import { MarkdownHelpPanel, type MarkdownHelpTab } from "./MarkdownHelpPanel";
 import { MarkdownView } from "./MarkdownView";
 
 interface WorkItemModalProps {
   item: WorkItemDetail;
   onClose: () => void;
   onUpdated: () => Promise<void>;
+  variant?: "modal" | "page";
 }
 
-export function WorkItemModal({ item, onClose, onUpdated }: WorkItemModalProps) {
+export function WorkItemModal({
+  item,
+  onClose,
+  onUpdated,
+  variant = "modal",
+}: WorkItemModalProps) {
+  const isPage = variant === "page";
+  const [activeHelpTab, setActiveHelpTab] = useState<MarkdownHelpTab | null>(null);
   const [title, setTitle] = useState(item.title);
   const [description, setDescription] = useState(item.description);
   const [priority, setPriority] = useState<Priority>(item.priority);
@@ -134,27 +155,16 @@ export function WorkItemModal({ item, onClose, onUpdated }: WorkItemModalProps) 
     }
   };
 
-  return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4"
-      role="dialog"
-      aria-modal="true"
-      aria-label="作業項目詳細"
-    >
-      <div className="flex max-h-[90vh] w-full max-w-4xl flex-col rounded-2xl bg-white shadow-xl overflow-hidden">
-        <div className="flex items-center justify-between border-b border-slate-200 px-6 py-4">
-          <h2 className="text-lg font-bold text-slate-900">作業項目詳細</h2>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="閉じる"
-            className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
-          >
-            <X className="h-5 w-5" />
-          </button>
-        </div>
+  const handleOpenPopout = () => {
+    const opened = openWorkItemPopout(item.id);
+    if (opened) {
+      onClose();
+    }
+  };
 
-        <div className="flex-1 overflow-y-auto p-6 space-y-6">
+  const innerContent = (
+    <div className={isPage ? "mx-auto w-full flex-1 space-y-6 p-5 sm:p-6 lg:px-8" : "flex-1 overflow-y-auto p-6 space-y-6"}>
+      <div className={isPage ? "rounded-xl border border-slate-200 bg-white p-5 sm:p-6 shadow-xs space-y-6" : "space-y-6"}>
           {error && (
             <div className="rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
               {error}
@@ -290,13 +300,61 @@ export function WorkItemModal({ item, onClose, onUpdated }: WorkItemModalProps) 
               </div>
             </div>
 
-            <MarkdownEditor
-              label="詳細内容（Markdown）"
-              value={description}
-              onChange={setDescription}
-              tabOrder={["preview", "write", "split"]}
-              defaultMode="preview"
-            />
+            <div className="flex flex-col gap-4 lg:flex-row lg:items-start">
+              <div className="min-w-0 flex-1">
+                <MarkdownEditor
+                  label="詳細内容（Markdown）"
+                  headerAction={
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <button
+                        type="button"
+                        aria-pressed={activeHelpTab === "shortcuts"}
+                        onClick={() =>
+                          setActiveHelpTab((prev) => (prev === "shortcuts" ? null : "shortcuts"))
+                        }
+                        className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-blue-600 ${
+                          activeHelpTab === "shortcuts"
+                            ? "border-blue-300 bg-blue-50 text-blue-700"
+                            : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50 hover:text-slate-900"
+                        }`}
+                      >
+                        <Keyboard className="h-3.5 w-3.5" aria-hidden="true" />
+                        ショートカット
+                      </button>
+                      <button
+                        type="button"
+                        aria-pressed={activeHelpTab === "syntax"}
+                        onClick={() =>
+                          setActiveHelpTab((prev) => (prev === "syntax" ? null : "syntax"))
+                        }
+                        className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-blue-600 ${
+                          activeHelpTab === "syntax"
+                            ? "border-blue-300 bg-blue-50 text-blue-700"
+                            : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50 hover:text-slate-900"
+                        }`}
+                      >
+                        <BookOpen className="h-3.5 w-3.5" aria-hidden="true" />
+                        記法ヘルプ
+                      </button>
+                    </div>
+                  }
+                  value={description}
+                  onChange={setDescription}
+                  tabOrder={["preview", "write", "split"]}
+                  defaultMode={isPage ? "split" : "preview"}
+                  rows={isPage ? 14 : 6}
+                  textareaClassName={isPage ? "min-h-[38vh] resize-y" : ""}
+                  previewClassName={isPage ? "min-h-[38vh]" : ""}
+                />
+              </div>
+              {activeHelpTab && (
+                <MarkdownHelpPanel
+                  activeTab={activeHelpTab}
+                  onSelectTab={setActiveHelpTab}
+                  onClose={() => setActiveHelpTab(null)}
+                />
+              )}
+            </div>
 
             <div className="flex justify-end">
               <button
@@ -569,7 +627,69 @@ export function WorkItemModal({ item, onClose, onUpdated }: WorkItemModalProps) 
               </div>
             </div>
           </section>
+      </div>
+    </div>
+  );
+
+  if (isPage) {
+    return (
+      <div className="flex min-h-screen flex-col bg-slate-50 text-slate-900">
+        <header className="sticky top-0 z-30 border-b border-slate-200 bg-white/95 backdrop-blur">
+          <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-2.5 sm:px-6">
+            <div className="flex min-w-0 items-center gap-3">
+              <span className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-blue-600 text-xs font-extrabold text-white">
+                TF
+              </span>
+              <div className="min-w-0">
+                <p className="text-[11px] font-medium text-slate-500">作業項目詳細</p>
+                <h1 className="truncate text-base font-bold text-slate-900">{item.title}</h1>
+              </div>
+            </div>
+            <a
+              href={`/tasks/${item.task_id}`}
+              className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+            >
+              <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
+              タスク詳細
+            </a>
+          </div>
+        </header>
+        {innerContent}
+      </div>
+    );
+  }
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4"
+      role="dialog"
+      aria-modal="true"
+      aria-label="作業項目詳細"
+    >
+      <div className="flex max-h-[90vh] w-full max-w-4xl flex-col rounded-2xl bg-white shadow-xl overflow-hidden">
+        <div className="flex items-center justify-between gap-2 border-b border-slate-200 px-6 py-4">
+          <h2 className="text-lg font-bold text-slate-900">作業項目詳細</h2>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={handleOpenPopout}
+              title="別ウィンドウで大きく表示・編集する"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+            >
+              <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
+              別ウィンドウ
+            </button>
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="閉じる"
+              className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+            >
+              <X className="h-5 w-5" />
+            </button>
+          </div>
         </div>
+        {innerContent}
       </div>
     </div>
   );

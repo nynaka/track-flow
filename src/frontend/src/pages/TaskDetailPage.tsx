@@ -34,6 +34,7 @@ import type {
 import { PRIORITIES, getPriorityLabel } from "../utils/priority";
 import { TASK_STATUSES, getTaskStatusLabel } from "../utils/taskStatus";
 import { reorderList, type WbsScale } from "../utils/wbs";
+import { subscribeWorkItemUpdated } from "../utils/workItemPopout";
 
 export function TaskDetailPage() {
   const { taskId } = useParams<{ taskId: string }>();
@@ -153,6 +154,15 @@ export function TaskDetailPage() {
       setSelectedItemId(parsed);
     }
   }, [queryWorkItemId, task]);
+
+  // Sync changes saved in a work item popout window
+  useEffect(() => {
+    return subscribeWorkItemUpdated(({ taskId: updatedTaskId }) => {
+      if (updatedTaskId === numericId) {
+        void loadData();
+      }
+    });
+  }, [numericId, loadData]);
 
   // Compute forbidden parent IDs (self + all descendants) to prevent cycles in UI
   const forbiddenParentIds = useMemo(() => {

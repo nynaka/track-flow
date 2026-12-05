@@ -10,12 +10,14 @@ import { SearchPage } from "./pages/SearchPage";
 import { TaskDetailPage } from "./pages/TaskDetailPage";
 import { TaskListPage } from "./pages/TaskListPage";
 import { TransferPage } from "./pages/TransferPage";
+import { WorkItemPopoutPage } from "./pages/WorkItemPopoutPage";
 
 export function App() {
   return (
     <BrowserRouter>
       <Routes>
         <Route path="/notes/:noteId/popout" element={<NotePopoutPage />} />
+        <Route path="/work-items/:itemId/popout" element={<WorkItemPopoutPage />} />
         <Route
           path="*"
           element={

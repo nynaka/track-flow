@@ -189,6 +189,9 @@ export const api = {
       body: JSON.stringify(payload),
     });
   },
+  getWorkItem(itemId: number): Promise<WorkItemDetail> {
+    return request<WorkItemDetail>(`/work-items/${itemId}`);
+  },
   updateWorkItem(
     itemId: number,
     payload: {
