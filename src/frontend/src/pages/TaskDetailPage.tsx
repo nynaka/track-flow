@@ -31,6 +31,7 @@ import type {
   TaskSummary,
   WorkItemDetail,
 } from "../types/api";
+import { formatJstDateTime, parseUtcTimestamp } from "../utils/datetime";
 import { PRIORITIES, getPriorityLabel } from "../utils/priority";
 import { TASK_STATUSES, getTaskStatusLabel } from "../utils/taskStatus";
 import { reorderList, type WbsScale } from "../utils/wbs";
@@ -957,7 +958,8 @@ export function TaskDetailPage() {
           {[...task.comments]
             .sort(
               (a, b) =>
-                new Date(b.created_at).getTime() - new Date(a.created_at).getTime() || b.id - a.id,
+                parseUtcTimestamp(b.created_at).getTime() -
+                  parseUtcTimestamp(a.created_at).getTime() || b.id - a.id,
             )
             .map((c) => (
             <div key={c.id} className="rounded-xl border border-slate-200 p-4">
@@ -999,7 +1001,7 @@ export function TaskDetailPage() {
                   )}
                   <MarkdownView content={c.body} />
                   <div className="mt-2 flex items-center justify-between text-xs text-slate-400">
-                    <span>更新: {new Date(c.updated_at).toLocaleString("ja-JP")}</span>
+                    <span>更新: {formatJstDateTime(c.updated_at)}</span>
                     <div className="flex gap-3">
                       <button
                         type="button"

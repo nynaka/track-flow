@@ -13,6 +13,7 @@ import {
 import { useEffect, useState } from "react";
 import { api, ApiError } from "../api/client";
 import type { CommentTag, Priority, StoredFile, WorkItemDetail } from "../types/api";
+import { formatJstDateTime, parseUtcTimestamp } from "../utils/datetime";
 import { PRIORITIES, getPriorityLabel } from "../utils/priority";
 import { openWorkItemPopout } from "../utils/workItemPopout";
 import { CommentTagBadges, CommentTagSelector } from "./CommentTagSelector";
@@ -531,8 +532,8 @@ export function WorkItemModal({
               {[...item.comments]
                 .sort(
                   (a, b) =>
-                    new Date(b.created_at).getTime() - new Date(a.created_at).getTime() ||
-                    b.id - a.id,
+                    parseUtcTimestamp(b.created_at).getTime() -
+                      parseUtcTimestamp(a.created_at).getTime() || b.id - a.id,
                 )
                 .map((c) => (
                 <div key={c.id} className="rounded-xl border border-slate-200 p-3">
@@ -578,7 +579,7 @@ export function WorkItemModal({
                       )}
                       <MarkdownView content={c.body} />
                       <div className="mt-2 flex items-center justify-between text-xs text-slate-400">
-                        <span>{new Date(c.updated_at).toLocaleString("ja-JP")}</span>
+                        <span>{formatJstDateTime(c.updated_at)}</span>
                         <div className="flex gap-2">
                           <button
                             type="button"

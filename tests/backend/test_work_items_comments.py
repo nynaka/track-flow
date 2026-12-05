@@ -320,3 +320,7 @@ def test_task_and_work_item_comments_ordered_desc_by_created_at(
         "mid wi comment",
         "old wi comment",
     ]
+    assert td["comments"][0]["created_at"].endswith(("Z", "+00:00"))
+    assert td["comments"][0]["updated_at"].endswith(("Z", "+00:00"))
+    assert wid["comments"][0]["created_at"].endswith(("Z", "+00:00"))
+    assert wid["comments"][0]["updated_at"].endswith(("Z", "+00:00"))
