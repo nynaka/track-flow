@@ -274,6 +274,70 @@ function rehypeOpenLinksInNewTab() {
   };
 }
 
+export interface MarkdownTocItem {
+  id: string;
+  text: string;
+  level: number;
+}
+
+export interface RenderedMarkdownWithToc {
+  html: string;
+  toc: MarkdownTocItem[];
+}
+
+const HEADING_TAGS = new Set(["h1", "h2", "h3", "h4", "h5", "h6"]);
+
+function extractNodeText(node: any): string {
+  if (!node) return "";
+  if (node.type === "text" && typeof node.value === "string") {
+    return node.value;
+  }
+  if (Array.isArray(node.children)) {
+    return node.children.map(extractNodeText).join("");
+  }
+  return "";
+}
+
+function slugifyHeading(text: string): string {
+  const normalized = text
+    .trim()
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}\s_-]+/gu, "")
+    .replace(/\s+/g, "-")
+    .replace(/-+/g, "-")
+    .replace(/^-|-$/g, "");
+  return normalized || "section";
+}
+
+function rehypeCollectHeadingsAndIds() {
+  return (tree: any, file: any) => {
+    const toc: MarkdownTocItem[] = [];
+    const seen = new Map<string, number>();
+
+    visit(tree, "element", (node: any) => {
+      if (!HEADING_TAGS.has(node.tagName)) return;
+      const text = extractNodeText(node).replace(/\s+/g, " ").trim();
+      if (!text) return;
+
+      const baseSlug = slugifyHeading(text);
+      const count = (seen.get(baseSlug) ?? 0) + 1;
+      seen.set(baseSlug, count);
+      const id = count === 1 ? baseSlug : `${baseSlug}-${count}`;
+
+      node.properties = node.properties ?? {};
+      node.properties.id = id;
+      toc.push({
+        id,
+        text,
+        level: Number(node.tagName.slice(1)),
+      });
+    });
+
+    file.data = file.data ?? {};
+    file.data.toc = toc;
+  };
+}
+
 const processor = unified()
   .use(remarkParse)
   .use(remarkGfm)
@@ -286,11 +350,19 @@ const processor = unified()
   .use(rehypeHighlight, { ignoreMissing: true, plainText: ["mermaid"] })
   .use(rehypeSanitize, sanitizeSchema)
   .use(rehypeOpenLinksInNewTab)
+  .use(rehypeCollectHeadingsAndIds)
   .use(rehypeStringify);
 
-export function renderMarkdownToSafeHtml(markdown: string): string {
-  if (!markdown || !markdown.trim()) return "";
+export function renderMarkdownWithToc(markdown: string): RenderedMarkdownWithToc {
+  if (!markdown || !markdown.trim()) return { html: "", toc: [] };
   const prepared = preprocessMkDocsAdmonitions(markdown);
   const file = processor.processSync(prepared);
-  return String(file);
+  const toc = Array.isArray((file.data as { toc?: MarkdownTocItem[] } | undefined)?.toc)
+    ? ((file.data as { toc: MarkdownTocItem[] }).toc)
+    : [];
+  return { html: String(file), toc };
+}
+
+export function renderMarkdownToSafeHtml(markdown: string): string {
+  return renderMarkdownWithToc(markdown).html;
 }

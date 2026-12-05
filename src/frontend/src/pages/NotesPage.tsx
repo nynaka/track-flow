@@ -4,6 +4,7 @@ import {
   ChevronDown,
   ChevronRight,
   Download,
+  ExternalLink,
   FilePlus,
   FileText,
   Folder,
@@ -13,6 +14,7 @@ import {
   History,
   Inbox,
   Keyboard,
+  List,
   Pencil,
   RotateCcw,
   Save,
@@ -40,6 +42,7 @@ import {
   formatTrashDateTime,
   getRemainingTrashDays,
 } from "../utils/trash";
+import { openNotePopout, subscribeNoteUpdated } from "../utils/notePopout";
 import {
   DEFAULT_SIDEBAR_WIDTH,
   MAX_SIDEBAR_WIDTH,
@@ -134,6 +137,7 @@ export function NotesPage() {
   const [showCandidates, setShowCandidates] = useState(true);
   const [showHistoryModal, setShowHistoryModal] = useState(false);
   const [activeHelpTab, setActiveHelpTab] = useState<MarkdownHelpTab | null>(null);
+  const [showToc, setShowToc] = useState(true);
 
   // Trash tab state
   const [activeTab, setActiveTab] = useState<"notes" | "trash">("notes");
@@ -241,6 +245,16 @@ export function NotesPage() {
       void loadNote(parsed);
     }
   }, [queryNoteId, loadNote]);
+
+  // Sync changes saved in a popout window
+  useEffect(() => {
+    return subscribeNoteUpdated((updatedNoteId) => {
+      void loadTree();
+      if (selectedNoteId === updatedNoteId && mode === "view") {
+        void loadNote(updatedNoteId);
+      }
+    });
+  }, [loadTree, loadNote, selectedNoteId, mode]);
 
   // Mouse drag resizing for left/right pane divider
   useEffect(() => {
@@ -1281,7 +1295,7 @@ export function NotesPage() {
       ) : (
         <div
           ref={containerRef}
-          className="flex min-h-[580px] flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-xs md:flex-row"
+          className="flex min-h-[580px] flex-col overflow-clip rounded-xl border border-slate-200 bg-white shadow-xs md:flex-row"
         >
         {/* Left Pane: Folder & Note Tree */}
         <aside
@@ -1385,7 +1399,33 @@ export function NotesPage() {
                 <h2 className="text-lg font-bold text-slate-900">
                   {mode === "create" ? "新規ノート作成" : "ノートを編集"}
                 </h2>
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  {mode === "edit" && selectedNote && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const isDirty =
+                          draftTitle !== selectedNote.title ||
+                          draftContent !== selectedNote.content ||
+                          draftFolderId !==
+                            (selectedNote.folder_id !== null ? String(selectedNote.folder_id) : "");
+                        if (
+                          isDirty &&
+                          !window.confirm(
+                            "未保存の変更があります。保存済みの内容を別ウィンドウで開きますか？",
+                          )
+                        ) {
+                          return;
+                        }
+                        openNotePopout(selectedNote.id, "edit");
+                      }}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm font-medium text-slate-700 hover:bg-slate-50"
+                      title="広い別ウィンドウで編集する"
+                    >
+                      <ExternalLink className="h-4 w-4" aria-hidden="true" />
+                      別ウィンドウで編集
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => setMode("view")}
@@ -1516,6 +1556,28 @@ export function NotesPage() {
                   <div className="flex flex-wrap items-center gap-2">
                     <button
                       type="button"
+                      aria-pressed={showToc}
+                      onClick={() => setShowToc((prev) => !prev)}
+                      className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors ${
+                        showToc
+                          ? "border-blue-300 bg-blue-50 text-blue-700"
+                          : "border-slate-300 bg-white text-slate-700 hover:bg-slate-50"
+                      }`}
+                    >
+                      <List className="h-3.5 w-3.5" aria-hidden="true" />
+                      目次
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => openNotePopout(selectedNote.id, "view")}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                      title="別ウィンドウで大きく表示する"
+                    >
+                      <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
+                      別ウィンドウ
+                    </button>
+                    <button
+                      type="button"
                       onClick={() => setShowHistoryModal(true)}
                       className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
                     >
@@ -1549,9 +1611,10 @@ export function NotesPage() {
                 </div>
               </header>
 
-              <div className="flex-1 overflow-y-auto">
+              <div className="flex-1">
                 <MarkdownView
                   content={selectedNote.content}
+                  showToc={showToc}
                   emptyMessage="ノートの内容はまだ記述されていません。「編集」から記述できます。"
                 />
               </div>
