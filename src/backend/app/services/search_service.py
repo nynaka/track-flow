@@ -211,7 +211,9 @@ def search_texts(
 
     if SearchEntityType.STORED_FILE in selected_types:
         stored_files = db.scalars(
-            select(StoredFile).options(
+            select(StoredFile)
+            .where(StoredFile.deleted_at.is_(None))
+            .options(
                 selectinload(StoredFile.task_attachments),
                 selectinload(StoredFile.attachments),
             )
@@ -239,7 +241,7 @@ def search_texts(
                 )
 
     if SearchEntityType.NOTE in selected_types:
-        notes = db.scalars(select(Note)).all()
+        notes = db.scalars(select(Note).where(Note.deleted_at.is_(None))).all()
         for note in notes:
             if _matches_tokens(tokens, note.title, note.content):
                 results.append(

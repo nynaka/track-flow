@@ -8,6 +8,7 @@ from app.models import (  # noqa: F401
     LessonLearned,
     Note,
     NoteFolder,
+    NoteVersion,
     Retrospective,
     RetrospectiveAction,
     RetrospectiveCommentCheck,

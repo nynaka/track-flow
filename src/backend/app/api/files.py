@@ -10,11 +10,13 @@ from app.schemas.file import (
     AttachmentLinkRequest,
     AttachmentRead,
     AttachmentUpdate,
+    FileTrashPurgeRequest,
     OrphanCleanupResult,
     StoredFileDetail,
     StoredFileRead,
     StoredFileUpdate,
     TaskAttachmentRead,
+    TrashedFileRead,
 )
 from app.services import file_service
 
@@ -131,14 +133,38 @@ def list_files(
     content_type: str | None = Query(default=None, description="MIMEプレフィックスフィルタ"),
     orphans_only: bool = Query(default=False, description="未参照ファイルのみ表示"),
     db: Session = Depends(get_db),
+    settings: Settings = Depends(get_settings),
 ) -> list[StoredFileRead]:
-    return file_service.list_files(db, q=q, content_type=content_type, orphans_only=orphans_only)
+    return file_service.list_files(
+        db, q=q, content_type=content_type, orphans_only=orphans_only, settings=settings
+    )
+
+
+@router.get("/files/trash", response_model=list[TrashedFileRead], summary="ゴミ箱ファイル一覧")
+def list_file_trash(
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+) -> list[TrashedFileRead]:
+    return file_service.list_trashed_files(db, settings)
+
+
+@router.post(
+    "/files/trash/purge",
+    response_model=OrphanCleanupResult,
+    summary="ゴミ箱のファイルを選択して永続削除",
+)
+def purge_file_trash(
+    payload: FileTrashPurgeRequest,
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+) -> OrphanCleanupResult:
+    return file_service.purge_file_trash(db, settings, payload)
 
 
 @router.delete(
     "/files/orphans",
     response_model=OrphanCleanupResult,
-    summary="未参照ファイルの一括削除",
+    summary="未参照ファイルを一括でゴミ箱へ移動",
 )
 def cleanup_orphans(
     db: Session = Depends(get_db),
@@ -188,12 +214,34 @@ def download_file(
 @router.delete(
     "/files/{file_id}",
     status_code=status.HTTP_204_NO_CONTENT,
-    summary="物理ファイル削除",
+    summary="ファイルをゴミ箱へ移動",
 )
 def delete_file(
     file_id: int,
-    force: bool = Query(default=False, description="参照リンクごと強制削除"),
+    force: bool = Query(default=False, description="参照リンクごと解除してゴミ箱へ移動"),
     db: Session = Depends(get_db),
     settings: Settings = Depends(get_settings),
 ) -> None:
     file_service.delete_file(db, settings, file_id, force=force)
+
+
+@router.post(
+    "/files/{file_id}/restore",
+    response_model=StoredFileDetail,
+    summary="ゴミ箱からファイルを復元",
+)
+def restore_file(file_id: int, db: Session = Depends(get_db)) -> StoredFileDetail:
+    return file_service.restore_file(db, file_id)
+
+
+@router.delete(
+    "/files/{file_id}/permanent",
+    status_code=status.HTTP_204_NO_CONTENT,
+    summary="ゴミ箱のファイルを永続削除",
+)
+def permanently_delete_file(
+    file_id: int,
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+) -> None:
+    file_service.permanently_delete_file(db, settings, file_id)

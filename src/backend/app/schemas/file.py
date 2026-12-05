@@ -80,3 +80,19 @@ class StoredFileDetail(StoredFileRead):
 class OrphanCleanupResult(BaseModel):
     deleted_count: int
     freed_bytes: int
+
+
+class TrashedFileRead(BaseModel):
+    id: int
+    sha256_hash: str
+    original_filename: str
+    description: str = ""
+    content_type: str
+    file_size: int
+    created_at: datetime
+    deleted_at: datetime
+    expires_at: datetime
+
+
+class FileTrashPurgeRequest(BaseModel):
+    file_ids: list[int] = Field(default_factory=list)

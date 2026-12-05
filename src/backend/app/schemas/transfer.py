@@ -87,6 +87,7 @@ class ExportStoredFileRecord(BaseModel):
     description: str = ""
     content_type: str = "application/octet-stream"
     file_size: int = Field(ge=0)
+    deleted_at: datetime | None = None
     created_at: datetime | None = None
 
 
@@ -114,6 +115,7 @@ class ExportNoteFolderRecord(BaseModel):
     id: int
     parent_id: int | None = None
     name: str = Field(min_length=1, max_length=255)
+    deleted_at: datetime | None = None
     created_at: datetime | None = None
     updated_at: datetime | None = None
 
@@ -123,8 +125,18 @@ class ExportNoteRecord(BaseModel):
     folder_id: int | None = None
     title: str = Field(min_length=1, max_length=255)
     content: str = ""
+    deleted_at: datetime | None = None
     created_at: datetime | None = None
     updated_at: datetime | None = None
+
+
+class ExportNoteVersionRecord(BaseModel):
+    id: int
+    note_id: int
+    version_number: int = Field(ge=1)
+    title: str = Field(min_length=1, max_length=255)
+    content: str = ""
+    created_at: datetime | None = None
 
 
 class ExportRetrospectiveRecord(BaseModel):
@@ -216,6 +228,7 @@ class ExportCounts(BaseModel):
     task_attachments: int = 0
     note_folders: int = 0
     notes: int = 0
+    note_versions: int = 0
     retrospectives: int = 0
     retrospective_actions: int = 0
     retrospective_comment_checks: int = 0
@@ -242,6 +255,7 @@ class ExportData(BaseModel):
     task_attachments: list[ExportTaskAttachmentRecord] = []
     note_folders: list[ExportNoteFolderRecord] = []
     notes: list[ExportNoteRecord] = []
+    note_versions: list[ExportNoteVersionRecord] = []
     # Deprecated 1.9 field accepted and ignored for backward compatibility
     retrospective_templates: list[dict[str, Any]] = []
     retrospectives: list[ExportRetrospectiveRecord] = []

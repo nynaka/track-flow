@@ -126,6 +126,21 @@ describe("LedgersPage (KPTA Kanban, Action Candidates, Checklists)", () => {
             },
           ],
         },
+        {
+          comment_type: "task_comment",
+          comment_id: 14,
+          task_id: 1,
+          task_title: "決済基盤刷新",
+          is_descendant: false,
+          work_item_id: null,
+          work_item_title: null,
+          body: "Redis冪等キーのTTL設計パターン",
+          tags: ["knowledge"],
+          created_at: "2026-12-03T02:00:00Z",
+          updated_at: "2026-12-03T02:00:00Z",
+          checked_in_current: false,
+          checked_in_descendants: [],
+        },
       ],
       actions: [
         {
@@ -265,9 +280,42 @@ describe("LedgersPage (KPTA Kanban, Action Candidates, Checklists)", () => {
     await flush();
     await flush();
 
+    // Default board tab is KPT (Keep / Problem / Try)
     expect(container.textContent).toContain("設計レビューが有効だった");
     expect(container.textContent).toContain("冪等キー漏れがあった");
     expect(container.textContent).toContain("子タスクで処理済み: 子タスクAPI実装");
+    expect(container.querySelector('[aria-label="Keep カラム"]')).toBeTruthy();
+    expect(container.querySelector('[aria-label="Problem カラム"]')).toBeTruthy();
+    expect(container.querySelector('[aria-label="Try カラム"]')).toBeTruthy();
+    expect(container.querySelector('[aria-label="Knowledge カラム"]')).toBeNull();
+    expect(container.querySelector('[aria-label="Action カラム"]')).toBeNull();
+
+    // Switch to Knowledge board tab
+    const boardTablist = container.querySelector('[aria-label="振り返りボード表示切替"]');
+    expect(boardTablist).toBeTruthy();
+    const boardTabs = Array.from(
+      boardTablist!.querySelectorAll<HTMLButtonElement>('[role="tab"]'),
+    );
+    const knowledgeBoardTab = boardTabs.find((b) => b.textContent?.includes("Knowledge"));
+    const actionBoardTab = boardTabs.find((b) => b.textContent?.includes("Action"));
+    expect(knowledgeBoardTab).toBeTruthy();
+    expect(actionBoardTab).toBeTruthy();
+
+    await act(async () => {
+      knowledgeBoardTab!.click();
+    });
+    await flush();
+    expect(container.querySelector('[aria-label="Knowledge カラム"]')).toBeTruthy();
+    expect(container.querySelector('[aria-label="Keep カラム"]')).toBeNull();
+    expect(container.textContent).toContain("Redis冪等キーのTTL設計パターン");
+
+    // Switch to Action board tab
+    await act(async () => {
+      actionBoardTab!.click();
+    });
+    await flush();
+    expect(container.querySelector('[aria-label="Action カラム"]')).toBeTruthy();
+    expect(container.querySelector('[aria-label="Knowledge カラム"]')).toBeNull();
     expect(container.textContent).toContain("詳細設計で冪等性チェックを必須化する");
 
     const tabs = Array.from(container.querySelectorAll<HTMLButtonElement>('[role="tab"]'));
@@ -359,11 +407,9 @@ describe("LedgersPage (KPTA Kanban, Action Candidates, Checklists)", () => {
     await flush();
     await flush();
 
-    // Default: unprocessed items are shown; processed items are hidden
+    // Default (KPT tab): unprocessed items are shown; processed items are hidden
     expect(container.textContent).toContain("設計レビューが有効だった");
     expect(container.textContent).not.toContain("処理済みのKeep項目");
-    expect(container.textContent).toContain("詳細設計で冪等性チェックを必須化する");
-    expect(container.textContent).not.toContain("処理済みのAction項目");
 
     // Switch Keep column only to processed
     const keepSwitcher = container.querySelector('[aria-label="Keep 表示切替"]');
@@ -379,7 +425,18 @@ describe("LedgersPage (KPTA Kanban, Action Candidates, Checklists)", () => {
 
     expect(container.textContent).toContain("処理済みのKeep項目");
     expect(container.textContent).not.toContain("設計レビューが有効だった");
-    // Action column remains on unprocessed
+
+    // Switch to Action board tab -> Action column remains on unprocessed
+    const boardTablist = container.querySelector('[aria-label="振り返りボード表示切替"]');
+    const actionBoardTab = Array.from(
+      boardTablist?.querySelectorAll<HTMLButtonElement>('[role="tab"]') ?? [],
+    ).find((b) => b.textContent?.includes("Action"));
+    expect(actionBoardTab).toBeTruthy();
+    await act(async () => {
+      actionBoardTab!.click();
+    });
+    await flush();
+
     expect(container.textContent).toContain("詳細設計で冪等性チェックを必須化する");
     expect(container.textContent).not.toContain("処理済みのAction項目");
 
@@ -490,6 +547,47 @@ describe("LedgersPage (KPTA Kanban, Action Candidates, Checklists)", () => {
       comment_id: 11,
       checked: true,
     });
+  });
+
+  it("switches to Action tab with prefilled form when clicking 編集してコピー from KPT", async () => {
+    await act(async () => {
+      root.render(
+        <MemoryRouter initialEntries={["/ledgers"]}>
+          <LedgersPage />
+        </MemoryRouter>,
+      );
+    });
+    await flush();
+    await flush();
+
+    const keepCol = container.querySelector('[aria-label="Keep カラム"]');
+    const copyTrigger = Array.from(keepCol?.querySelectorAll<HTMLButtonElement>("button") ?? []).find(
+      (b) => b.textContent?.includes("Actionへコピー"),
+    );
+    expect(copyTrigger).toBeTruthy();
+
+    await act(async () => {
+      copyTrigger!.click();
+    });
+    await flush();
+
+    const copyPanel = container.querySelector('[aria-label="Actionコピー先選択"]');
+    const editCopyBtn = Array.from(
+      copyPanel?.querySelectorAll<HTMLButtonElement>("button") ?? [],
+    ).find((b) => b.textContent?.includes("編集してコピー"));
+    expect(editCopyBtn).toBeTruthy();
+
+    await act(async () => {
+      editCopyBtn!.click();
+    });
+    await flush();
+
+    // Automatically switched to Action tab with form prefilled
+    expect(container.querySelector('[aria-label="Action カラム"]')).toBeTruthy();
+    expect(container.querySelector('[aria-label="Keep カラム"]')).toBeNull();
+    expect(container.textContent).toContain("新規 Action 登録");
+    const inputs = Array.from(container.querySelectorAll<HTMLInputElement>("input[type='text']"));
+    expect(inputs.some((i) => i.value === "設計レビューが有効だった")).toBe(true);
   });
 });
 

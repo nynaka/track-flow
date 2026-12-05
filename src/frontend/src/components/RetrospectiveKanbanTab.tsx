@@ -20,7 +20,6 @@ import {
   COMMENT_TAG_COLUMN_HEADER_CLASSES,
   COMMENT_TAG_DESCRIPTIONS,
   COMMENT_TAG_LABELS,
-  COMMENT_TAG_ORDER,
   defaultActionTargetsForTag,
   deriveActionTitleFromComment,
   groupKptCommentsByTag,
@@ -32,6 +31,9 @@ import { MarkdownView } from "./MarkdownView";
 
 type ColumnKey = CommentTag | "action";
 type ColumnFilterMode = "unprocessed" | "processed";
+type BoardTab = "kpt" | "knowledge" | "action";
+
+const KPT_TAGS: readonly CommentTag[] = ["keep", "problem", "try"];
 
 const DEFAULT_COLUMN_FILTERS: Record<ColumnKey, ColumnFilterMode> = {
   keep: "unprocessed",
@@ -67,6 +69,7 @@ export function RetrospectiveKanbanTab({
   // Per-column unprocessed / processed filter (default: unprocessed)
   const [columnFilters, setColumnFilters] =
     useState<Record<ColumnKey, ColumnFilterMode>>(DEFAULT_COLUMN_FILTERS);
+  const [activeBoardTab, setActiveBoardTab] = useState<BoardTab>("kpt");
 
   // Retrospective metadata edit
   const [editingMeta, setEditingMeta] = useState(false);
@@ -305,6 +308,7 @@ export function RetrospectiveKanbanTab({
     );
     setCopyCardKey(null);
     setShowActionForm(true);
+    setActiveBoardTab("action");
   };
 
   const handleSubmitAction = async (e: React.FormEvent) => {
@@ -380,6 +384,253 @@ export function RetrospectiveKanbanTab({
   const processedActions = allActions.filter((a) => Boolean(a.is_completed));
   const visibleActions =
     columnFilters.action === "unprocessed" ? unprocessedActions : processedActions;
+
+  const kptUnprocessedCount = KPT_TAGS.reduce(
+    (sum, tag) => sum + groupedComments[tag].filter((c) => !c.checked_in_current).length,
+    0,
+  );
+  const kptTotalCount = KPT_TAGS.reduce((sum, tag) => sum + groupedComments[tag].length, 0);
+  const knowledgeUnprocessedCount = groupedComments.knowledge.filter(
+    (c) => !c.checked_in_current,
+  ).length;
+  const knowledgeTotalCount = groupedComments.knowledge.length;
+
+  const renderCommentColumn = (tag: CommentTag) => {
+    const allItems = groupedComments[tag];
+    const unprocessedItems = allItems.filter((c) => !c.checked_in_current);
+    const processedItems = allItems.filter((c) => c.checked_in_current);
+    const filterMode = columnFilters[tag];
+    const visibleItems = filterMode === "unprocessed" ? unprocessedItems : processedItems;
+
+    return (
+      <section
+        key={tag}
+        aria-label={`${COMMENT_TAG_LABELS[tag]} カラム`}
+        className="flex flex-col rounded-xl border border-slate-200 bg-slate-50/70 overflow-hidden"
+      >
+        <header
+          className={`px-3 py-2.5 border-b border-slate-200 space-y-2 ${COMMENT_TAG_COLUMN_HEADER_CLASSES[tag]}`}
+        >
+          <div className="flex items-center justify-between gap-2">
+            <h3 className="text-sm font-bold text-slate-900">{COMMENT_TAG_LABELS[tag]}</h3>
+            <span className="rounded-full bg-white/90 px-2 py-0.5 text-xs font-semibold text-slate-700 shadow-2xs">
+              {visibleItems.length} / {allItems.length}
+            </span>
+          </div>
+          <p className="text-[11px] text-slate-600">{COMMENT_TAG_DESCRIPTIONS[tag]}</p>
+
+          {/* Per-column unprocessed / processed switcher */}
+          <div
+            role="group"
+            aria-label={`${COMMENT_TAG_LABELS[tag]} 表示切替`}
+            className="grid grid-cols-2 gap-1 rounded-lg bg-white/80 p-0.5 border border-slate-200/80"
+          >
+            <button
+              type="button"
+              aria-pressed={filterMode === "unprocessed"}
+              onClick={() => setColumnFilter(tag, "unprocessed")}
+              className={`rounded-md px-2 py-1 text-[11px] font-medium transition-colors ${
+                filterMode === "unprocessed"
+                  ? "bg-slate-800 text-white shadow-2xs"
+                  : "text-slate-600 hover:bg-slate-100"
+              }`}
+            >
+              未処理 ({unprocessedItems.length})
+            </button>
+            <button
+              type="button"
+              aria-pressed={filterMode === "processed"}
+              onClick={() => setColumnFilter(tag, "processed")}
+              className={`rounded-md px-2 py-1 text-[11px] font-medium transition-colors ${
+                filterMode === "processed"
+                  ? "bg-emerald-600 text-white shadow-2xs"
+                  : "text-slate-600 hover:bg-slate-100"
+              }`}
+            >
+              処理済み ({processedItems.length})
+            </button>
+          </div>
+        </header>
+
+        <div className="flex-1 space-y-2.5 p-2.5">
+          {visibleItems.length === 0 ? (
+            <p className="py-6 text-center text-xs text-slate-400">
+              {filterMode === "unprocessed"
+                ? "未処理の項目はありません"
+                : "処理済みの項目はありません"}
+            </p>
+          ) : (
+            visibleItems.map((comment) => {
+              const checkedInChild = comment.checked_in_descendants.length > 0;
+              const cardBg = comment.checked_in_current
+                ? "border-emerald-300 bg-emerald-50/80"
+                : checkedInChild
+                  ? "border-amber-300 bg-amber-50/80"
+                  : "border-slate-200 bg-white";
+
+              const cardKey = `${tag}-${comment.comment_type}-${comment.comment_id}`;
+              const isCopyOpen = copyCardKey === cardKey;
+
+              return (
+                <article
+                  key={cardKey}
+                  className={`rounded-lg border p-2.5 shadow-2xs space-y-2 transition-colors ${cardBg}`}
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0 space-y-1">
+                      <div className="flex flex-wrap items-center gap-1 text-[11px]">
+                        <Link
+                          to={
+                            comment.work_item_id
+                              ? `/tasks/${comment.task_id}?workItemId=${comment.work_item_id}`
+                              : `/tasks/${comment.task_id}`
+                          }
+                          className="font-medium text-blue-700 hover:underline truncate max-w-full"
+                        >
+                          {comment.is_descendant
+                            ? `子: ${comment.task_title}`
+                            : comment.task_title}
+                          {comment.work_item_title ? ` / ${comment.work_item_title}` : ""}
+                        </Link>
+                      </div>
+                      {comment.tags.length > 1 && (
+                        <div className="flex flex-wrap gap-1">
+                          {comment.tags.map((t) => (
+                            <span
+                              key={t}
+                              className={`rounded border px-1 py-0 text-[10px] font-semibold ${COMMENT_TAG_BADGE_CLASSES[t]}`}
+                            >
+                              {COMMENT_TAG_LABELS[t]}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+
+                    <label className="inline-flex shrink-0 items-center gap-1 text-[11px] font-medium text-slate-600 cursor-pointer select-none">
+                      <input
+                        type="checkbox"
+                        checked={comment.checked_in_current}
+                        onChange={() => void handleToggleCommentCheck(comment)}
+                        aria-label={`${COMMENT_TAG_LABELS[tag]}項目を処理済みにする`}
+                        className="h-3.5 w-3.5 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
+                      />
+                      <span>処理済</span>
+                    </label>
+                  </div>
+
+                  <div className="text-xs text-slate-800">
+                    <MarkdownView content={comment.body} />
+                  </div>
+
+                  {/* Copy to Action trigger & inline target chooser */}
+                  <div className="pt-1 border-t border-slate-200/60 space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-1">
+                      <div className="flex flex-wrap gap-1">
+                        {comment.checked_in_current && (
+                          <span className="inline-flex items-center gap-0.5 rounded bg-emerald-100 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-800">
+                            <CheckCircle2 className="h-3 w-3" aria-hidden="true" />
+                            処理済み
+                          </span>
+                        )}
+                        {comment.checked_in_descendants.map((ref) => (
+                          <span
+                            key={ref.retrospective_id}
+                            className="inline-flex items-center gap-0.5 rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-900"
+                          >
+                            子タスクで処理済み: {ref.task_title ?? `#${ref.task_id}`}
+                          </span>
+                        ))}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => openCopyPanel(cardKey, tag)}
+                        className="inline-flex items-center gap-1 rounded-md border border-indigo-200 bg-indigo-50/80 px-2 py-0.5 text-[11px] font-medium text-indigo-700 hover:bg-indigo-100"
+                      >
+                        <ArrowRightCircle className="h-3 w-3" aria-hidden="true" />
+                        Actionへコピー
+                      </button>
+                    </div>
+
+                    {isCopyOpen && (
+                      <div
+                        role="region"
+                        aria-label="Actionコピー先選択"
+                        className="rounded-lg border border-indigo-200 bg-white p-2.5 shadow-xs space-y-2"
+                      >
+                        <div className="text-[11px] font-semibold text-indigo-900">
+                          コピー先の分類を選択（複数可）
+                        </div>
+                        <div className="flex flex-wrap gap-1">
+                          {ACTION_TARGET_ORDER.map((t) => {
+                            const active = copyTargets.includes(t);
+                            return (
+                              <button
+                                key={t}
+                                type="button"
+                                aria-pressed={active}
+                                onClick={() =>
+                                  setCopyTargets(
+                                    toggleOrderedSelection(copyTargets, t, ACTION_TARGET_ORDER),
+                                  )
+                                }
+                                className={`rounded border px-2 py-0.5 text-[11px] font-medium transition-colors ${
+                                  active
+                                    ? ACTION_TARGET_ACTIVE_BUTTON_CLASSES[t]
+                                    : "border-slate-300 bg-white text-slate-600 hover:bg-slate-50"
+                                }`}
+                              >
+                                {ACTION_TARGET_LABELS[t]}
+                              </button>
+                            );
+                          })}
+                        </div>
+                        {!comment.checked_in_current && (
+                          <label className="inline-flex items-center gap-1.5 text-[11px] text-slate-600 cursor-pointer select-none">
+                            <input
+                              type="checkbox"
+                              checked={copyMarkProcessed}
+                              onChange={(e) => setCopyMarkProcessed(e.target.checked)}
+                              className="h-3.5 w-3.5 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
+                            />
+                            コピーと同時に処理済みにする
+                          </label>
+                        )}
+                        <div className="flex flex-wrap justify-end gap-1.5 pt-1">
+                          <button
+                            type="button"
+                            onClick={() => setCopyCardKey(null)}
+                            className="rounded border border-slate-300 px-2 py-0.5 text-[11px] text-slate-600 hover:bg-slate-50"
+                          >
+                            キャンセル
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleEditCopyToAction(comment)}
+                            className="rounded border border-indigo-300 bg-white px-2 py-0.5 text-[11px] font-medium text-indigo-700 hover:bg-indigo-50"
+                          >
+                            編集してコピー
+                          </button>
+                          <button
+                            type="button"
+                            disabled={copyingToAction}
+                            onClick={() => void handleQuickCopyToAction(comment)}
+                            className="rounded bg-indigo-600 px-2.5 py-0.5 text-[11px] font-medium text-white hover:bg-indigo-700 disabled:opacity-40"
+                          >
+                            {copyingToAction ? "コピー中..." : "そのままコピー"}
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                </article>
+              );
+            })
+          )}
+        </div>
+      </section>
+    );
+  };
 
   return (
     <div className="space-y-4">
@@ -521,262 +772,109 @@ export function RetrospectiveKanbanTab({
         )}
       </div>
 
-      {/* KPTA Kanban Board */}
+      {/* KPT / Knowledge / Action Board Tabs */}
       {loadingBoard && !board ? (
         <div className="rounded-xl border border-slate-200 bg-white p-8 text-center text-sm text-slate-400">
           読み込み中...
         </div>
       ) : (
-        <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-5">
-          {/* Keep / Problem / Try / Knowledge Columns */}
-          {COMMENT_TAG_ORDER.map((tag) => {
-            const allItems = groupedComments[tag];
-            const unprocessedItems = allItems.filter((c) => !c.checked_in_current);
-            const processedItems = allItems.filter((c) => c.checked_in_current);
-            const filterMode = columnFilters[tag];
-            const visibleItems = filterMode === "unprocessed" ? unprocessedItems : processedItems;
-
-            return (
-              <section
-                key={tag}
-                aria-label={`${COMMENT_TAG_LABELS[tag]} カラム`}
-                className="flex flex-col rounded-xl border border-slate-200 bg-slate-50/70 overflow-hidden"
-              >
-                <header
-                  className={`px-3 py-2.5 border-b border-slate-200 space-y-2 ${COMMENT_TAG_COLUMN_HEADER_CLASSES[tag]}`}
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <h3 className="text-sm font-bold text-slate-900">
-                      {COMMENT_TAG_LABELS[tag]}
-                    </h3>
-                    <span className="rounded-full bg-white/90 px-2 py-0.5 text-xs font-semibold text-slate-700 shadow-2xs">
-                      {visibleItems.length} / {allItems.length}
-                    </span>
-                  </div>
-                  <p className="text-[11px] text-slate-600">{COMMENT_TAG_DESCRIPTIONS[tag]}</p>
-
-                  {/* Per-column unprocessed / processed switcher */}
-                  <div
-                    role="group"
-                    aria-label={`${COMMENT_TAG_LABELS[tag]} 表示切替`}
-                    className="grid grid-cols-2 gap-1 rounded-lg bg-white/80 p-0.5 border border-slate-200/80"
-                  >
-                    <button
-                      type="button"
-                      aria-pressed={filterMode === "unprocessed"}
-                      onClick={() => setColumnFilter(tag, "unprocessed")}
-                      className={`rounded-md px-2 py-1 text-[11px] font-medium transition-colors ${
-                        filterMode === "unprocessed"
-                          ? "bg-slate-800 text-white shadow-2xs"
-                          : "text-slate-600 hover:bg-slate-100"
-                      }`}
-                    >
-                      未処理 ({unprocessedItems.length})
-                    </button>
-                    <button
-                      type="button"
-                      aria-pressed={filterMode === "processed"}
-                      onClick={() => setColumnFilter(tag, "processed")}
-                      className={`rounded-md px-2 py-1 text-[11px] font-medium transition-colors ${
-                        filterMode === "processed"
-                          ? "bg-emerald-600 text-white shadow-2xs"
-                          : "text-slate-600 hover:bg-slate-100"
-                      }`}
-                    >
-                      処理済み ({processedItems.length})
-                    </button>
-                  </div>
-                </header>
-
-                <div className="flex-1 space-y-2.5 p-2.5">
-                  {visibleItems.length === 0 ? (
-                    <p className="py-6 text-center text-xs text-slate-400">
-                      {filterMode === "unprocessed"
-                        ? "未処理の項目はありません"
-                        : "処理済みの項目はありません"}
-                    </p>
-                  ) : (
-                    visibleItems.map((comment) => {
-                      const checkedInChild = comment.checked_in_descendants.length > 0;
-                      const cardBg = comment.checked_in_current
-                        ? "border-emerald-300 bg-emerald-50/80"
-                        : checkedInChild
-                          ? "border-amber-300 bg-amber-50/80"
-                          : "border-slate-200 bg-white";
-
-                      const cardKey = `${tag}-${comment.comment_type}-${comment.comment_id}`;
-                      const isCopyOpen = copyCardKey === cardKey;
-
-                      return (
-                        <article
-                          key={cardKey}
-                          className={`rounded-lg border p-2.5 shadow-2xs space-y-2 transition-colors ${cardBg}`}
-                        >
-                          <div className="flex items-start justify-between gap-2">
-                            <div className="min-w-0 space-y-1">
-                              <div className="flex flex-wrap items-center gap-1 text-[11px]">
-                                <Link
-                                  to={
-                                    comment.work_item_id
-                                      ? `/tasks/${comment.task_id}?workItemId=${comment.work_item_id}`
-                                      : `/tasks/${comment.task_id}`
-                                  }
-                                  className="font-medium text-blue-700 hover:underline truncate max-w-full"
-                                >
-                                  {comment.is_descendant
-                                    ? `子: ${comment.task_title}`
-                                    : comment.task_title}
-                                  {comment.work_item_title ? ` / ${comment.work_item_title}` : ""}
-                                </Link>
-                              </div>
-                              {comment.tags.length > 1 && (
-                                <div className="flex flex-wrap gap-1">
-                                  {comment.tags.map((t) => (
-                                    <span
-                                      key={t}
-                                      className={`rounded border px-1 py-0 text-[10px] font-semibold ${COMMENT_TAG_BADGE_CLASSES[t]}`}
-                                    >
-                                      {COMMENT_TAG_LABELS[t]}
-                                    </span>
-                                  ))}
-                                </div>
-                              )}
-                            </div>
-
-                            <label className="inline-flex shrink-0 items-center gap-1 text-[11px] font-medium text-slate-600 cursor-pointer select-none">
-                              <input
-                                type="checkbox"
-                                checked={comment.checked_in_current}
-                                onChange={() => void handleToggleCommentCheck(comment)}
-                                aria-label={`${COMMENT_TAG_LABELS[tag]}項目を処理済みにする`}
-                                className="h-3.5 w-3.5 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
-                              />
-                              <span>処理済</span>
-                            </label>
-                          </div>
-
-                          <div className="text-xs text-slate-800">
-                            <MarkdownView content={comment.body} />
-                          </div>
-
-                          {/* Copy to Action trigger & inline target chooser */}
-                          <div className="pt-1 border-t border-slate-200/60 space-y-2">
-                            <div className="flex flex-wrap items-center justify-between gap-1">
-                              <div className="flex flex-wrap gap-1">
-                                {comment.checked_in_current && (
-                                  <span className="inline-flex items-center gap-0.5 rounded bg-emerald-100 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-800">
-                                    <CheckCircle2 className="h-3 w-3" aria-hidden="true" />
-                                    処理済み
-                                  </span>
-                                )}
-                                {comment.checked_in_descendants.map((ref) => (
-                                  <span
-                                    key={ref.retrospective_id}
-                                    className="inline-flex items-center gap-0.5 rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-900"
-                                  >
-                                    子タスクで処理済み: {ref.task_title ?? `#${ref.task_id}`}
-                                  </span>
-                                ))}
-                              </div>
-                              <button
-                                type="button"
-                                onClick={() => openCopyPanel(cardKey, tag)}
-                                className="inline-flex items-center gap-1 rounded-md border border-indigo-200 bg-indigo-50/80 px-2 py-0.5 text-[11px] font-medium text-indigo-700 hover:bg-indigo-100"
-                              >
-                                <ArrowRightCircle className="h-3 w-3" aria-hidden="true" />
-                                Actionへコピー
-                              </button>
-                            </div>
-
-                            {isCopyOpen && (
-                              <div
-                                role="region"
-                                aria-label="Actionコピー先選択"
-                                className="rounded-lg border border-indigo-200 bg-white p-2.5 shadow-xs space-y-2"
-                              >
-                                <div className="text-[11px] font-semibold text-indigo-900">
-                                  コピー先の分類を選択（複数可）
-                                </div>
-                                <div className="flex flex-wrap gap-1">
-                                  {ACTION_TARGET_ORDER.map((t) => {
-                                    const active = copyTargets.includes(t);
-                                    return (
-                                      <button
-                                        key={t}
-                                        type="button"
-                                        aria-pressed={active}
-                                        onClick={() =>
-                                          setCopyTargets(
-                                            toggleOrderedSelection(
-                                              copyTargets,
-                                              t,
-                                              ACTION_TARGET_ORDER,
-                                            ),
-                                          )
-                                        }
-                                        className={`rounded border px-2 py-0.5 text-[11px] font-medium transition-colors ${
-                                          active
-                                            ? ACTION_TARGET_ACTIVE_BUTTON_CLASSES[t]
-                                            : "border-slate-300 bg-white text-slate-600 hover:bg-slate-50"
-                                        }`}
-                                      >
-                                        {ACTION_TARGET_LABELS[t]}
-                                      </button>
-                                    );
-                                  })}
-                                </div>
-                                {!comment.checked_in_current && (
-                                  <label className="inline-flex items-center gap-1.5 text-[11px] text-slate-600 cursor-pointer select-none">
-                                    <input
-                                      type="checkbox"
-                                      checked={copyMarkProcessed}
-                                      onChange={(e) => setCopyMarkProcessed(e.target.checked)}
-                                      className="h-3.5 w-3.5 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
-                                    />
-                                    コピーと同時に処理済みにする
-                                  </label>
-                                )}
-                                <div className="flex flex-wrap justify-end gap-1.5 pt-1">
-                                  <button
-                                    type="button"
-                                    onClick={() => setCopyCardKey(null)}
-                                    className="rounded border border-slate-300 px-2 py-0.5 text-[11px] text-slate-600 hover:bg-slate-50"
-                                  >
-                                    キャンセル
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => handleEditCopyToAction(comment)}
-                                    className="rounded border border-indigo-300 bg-white px-2 py-0.5 text-[11px] font-medium text-indigo-700 hover:bg-indigo-50"
-                                  >
-                                    編集してコピー
-                                  </button>
-                                  <button
-                                    type="button"
-                                    disabled={copyingToAction}
-                                    onClick={() => void handleQuickCopyToAction(comment)}
-                                    className="rounded bg-indigo-600 px-2.5 py-0.5 text-[11px] font-medium text-white hover:bg-indigo-700 disabled:opacity-40"
-                                  >
-                                    {copyingToAction ? "コピー中..." : "そのままコピー"}
-                                  </button>
-                                </div>
-                              </div>
-                            )}
-                          </div>
-                        </article>
-                      );
-                    })
-                  )}
-                </div>
-              </section>
-            );
-          })}
-
-          {/* Action Column */}
-          <section
-            aria-label="Action カラム"
-            className="flex flex-col rounded-xl border border-indigo-200 bg-indigo-50/40 overflow-hidden"
+        <div className="space-y-3">
+          <div
+            role="tablist"
+            aria-label="振り返りボード表示切替"
+            className="flex flex-wrap items-center gap-1.5 rounded-xl border border-slate-200 bg-white p-1.5 shadow-xs"
           >
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeBoardTab === "kpt"}
+              onClick={() => setActiveBoardTab("kpt")}
+              className={`inline-flex items-center gap-2 rounded-lg px-3.5 py-2 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 ${
+                activeBoardTab === "kpt"
+                  ? "bg-slate-900 text-white shadow-2xs"
+                  : "text-slate-600 hover:bg-slate-100"
+              }`}
+            >
+              <span>KPT（Keep / Problem / Try）</span>
+              <span
+                className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${
+                  activeBoardTab === "kpt"
+                    ? "bg-white/20 text-white"
+                    : "bg-slate-100 text-slate-700"
+                }`}
+              >
+                未処理 {kptUnprocessedCount} / {kptTotalCount}
+              </span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeBoardTab === "knowledge"}
+              onClick={() => setActiveBoardTab("knowledge")}
+              className={`inline-flex items-center gap-2 rounded-lg px-3.5 py-2 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-purple-500 ${
+                activeBoardTab === "knowledge"
+                  ? "bg-purple-600 text-white shadow-2xs"
+                  : "text-slate-600 hover:bg-purple-50 hover:text-purple-800"
+              }`}
+            >
+              <span>Knowledge</span>
+              <span
+                className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${
+                  activeBoardTab === "knowledge"
+                    ? "bg-white/20 text-white"
+                    : "bg-purple-50 text-purple-700"
+                }`}
+              >
+                未処理 {knowledgeUnprocessedCount} / {knowledgeTotalCount}
+              </span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeBoardTab === "action"}
+              onClick={() => setActiveBoardTab("action")}
+              className={`inline-flex items-center gap-2 rounded-lg px-3.5 py-2 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 ${
+                activeBoardTab === "action"
+                  ? "bg-indigo-600 text-white shadow-2xs"
+                  : "text-slate-600 hover:bg-indigo-50 hover:text-indigo-800"
+              }`}
+            >
+              <span>Action</span>
+              <span
+                className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${
+                  activeBoardTab === "action"
+                    ? "bg-white/20 text-white"
+                    : "bg-indigo-50 text-indigo-700"
+                }`}
+              >
+                未処理 {unprocessedActions.length} / {allActions.length}
+              </span>
+            </button>
+          </div>
+
+          {activeBoardTab === "kpt" && (
+            <div
+              role="tabpanel"
+              aria-label="KPT ボード"
+              className="grid grid-cols-1 gap-3 lg:grid-cols-3"
+            >
+              {KPT_TAGS.map((tag) => renderCommentColumn(tag))}
+            </div>
+          )}
+
+          {activeBoardTab === "knowledge" && (
+            <div role="tabpanel" aria-label="Knowledge ボード">
+              {renderCommentColumn("knowledge")}
+            </div>
+          )}
+
+          {activeBoardTab === "action" && (
+            <div role="tabpanel" aria-label="Action ボード">
+              {/* Action Column */}
+              <section
+                aria-label="Action カラム"
+                className="flex flex-col rounded-xl border border-indigo-200 bg-indigo-50/40 overflow-hidden"
+              >
             <header className="border-t-4 border-t-indigo-600 border-b border-indigo-200 bg-indigo-50 px-3 py-2.5 space-y-2">
               <div className="flex items-center justify-between gap-2">
                 <h3 className="text-sm font-bold text-slate-900">Action</h3>
@@ -887,7 +985,7 @@ export function RetrospectiveKanbanTab({
                     label="詳細（Markdown）"
                     value={actionDesc}
                     onChange={setActionDesc}
-                    rows={3}
+                    rows={5}
                   />
                   <div className="flex justify-end gap-1.5">
                     <button
@@ -1004,6 +1102,8 @@ export function RetrospectiveKanbanTab({
               )}
             </div>
           </section>
+            </div>
+          )}
         </div>
       )}
     </div>

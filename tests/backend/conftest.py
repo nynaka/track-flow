@@ -1,5 +1,8 @@
+import os
 from collections.abc import Generator
 from pathlib import Path
+
+os.environ.setdefault("TRACK_FLOW_DATABASE_URL", "sqlite:///:memory:")
 
 import pytest
 from app.core.config import Settings, get_settings

@@ -184,13 +184,69 @@ export interface NoteDetail {
   title: string;
   content: string;
   ancestors: NoteFolderAncestor[];
+  version_count?: number;
   created_at: string;
   updated_at: string;
+}
+
+export interface NoteVersion {
+  id: number;
+  note_id: number;
+  version_number: number;
+  title: string;
+  content: string;
+  created_at: string;
 }
 
 export interface NoteTreeResponse {
   folders: NoteFolder[];
   notes: NoteSummary[];
+}
+
+export interface TrashedNoteFolder {
+  id: number;
+  parent_id: number | null;
+  name: string;
+  folder_path: string;
+  deleted_at: string;
+  expires_at: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface TrashedNote {
+  id: number;
+  folder_id: number | null;
+  folder_path: string;
+  title: string;
+  content_preview: string;
+  deleted_at: string;
+  expires_at: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface NoteTrashResponse {
+  retention_days: number;
+  folders: TrashedNoteFolder[];
+  notes: TrashedNote[];
+}
+
+export interface NoteTrashPurgeResult {
+  deleted_notes: number;
+  deleted_folders: number;
+}
+
+export interface TrashedFile {
+  id: number;
+  sha256_hash: string;
+  original_filename: string;
+  description: string;
+  content_type: string;
+  file_size: number;
+  created_at: string;
+  deleted_at: string;
+  expires_at: string;
 }
 
 export interface ImportValidationResult {

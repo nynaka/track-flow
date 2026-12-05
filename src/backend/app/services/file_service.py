@@ -2,6 +2,7 @@ import hashlib
 import os
 import shutil
 import tempfile
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from fastapi import UploadFile
@@ -12,21 +13,63 @@ from sqlalchemy.orm import Session, selectinload
 from app.core.config import Settings
 from app.core.exceptions import AppError
 from app.models.file import StoredFile, TaskAttachment, WorkItemAttachment
-from app.models.task import Task
+from app.models.task import Task, utcnow
 from app.models.work_item import WorkItem
 from app.schemas.file import (
     AttachmentLinkRequest,
     AttachmentRead,
     AttachmentUpdate,
     FileReferenceRead,
+    FileTrashPurgeRequest,
     OrphanCleanupResult,
     StoredFileDetail,
     StoredFileRead,
     StoredFileUpdate,
     TaskAttachmentRead,
+    TrashedFileRead,
 )
 
 CHUNK_SIZE = 1024 * 1024  # 1MB
+TRASH_RETENTION_DAYS = 90
+
+
+def _ensure_utc(dt: datetime) -> datetime:
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=UTC)
+    return dt.astimezone(UTC)
+
+
+def purge_expired_file_trash(db: Session, settings: Settings) -> OrphanCleanupResult:
+    cutoff = utcnow() - timedelta(days=TRASH_RETENTION_DAYS)
+    trashed = db.scalars(
+        select(StoredFile)
+        .where(StoredFile.deleted_at.is_not(None))
+        .options(
+            selectinload(StoredFile.attachments),
+            selectinload(StoredFile.task_attachments),
+        )
+    ).all()
+
+    deleted_count = 0
+    freed_bytes = 0
+    paths_to_remove: list[Path] = []
+    for stored in trashed:
+        if stored.deleted_at is None or _ensure_utc(stored.deleted_at) > cutoff:
+            continue
+        for att in list(stored.attachments):
+            db.delete(att)
+        for task_att in list(stored.task_attachments):
+            db.delete(task_att)
+        deleted_count += 1
+        freed_bytes += stored.file_size
+        paths_to_remove.append(settings.upload_dir / stored.stored_path)
+        db.delete(stored)
+
+    if deleted_count > 0:
+        db.commit()
+        for path in paths_to_remove:
+            path.unlink(missing_ok=True)
+    return OrphanCleanupResult(deleted_count=deleted_count, freed_bytes=freed_bytes)
 
 
 def compute_relative_storage_path(sha256_hash: str) -> str:
@@ -183,6 +226,8 @@ async def upload_attachment(
 
         if existing_file is not None:
             tmp_path.unlink(missing_ok=True)
+            if existing_file.deleted_at is not None:
+                existing_file.deleted_at = None
             dup = db.scalars(
                 select(WorkItemAttachment).where(
                     WorkItemAttachment.work_item_id == work_item_id,
@@ -261,6 +306,8 @@ async def upload_task_attachment(
 
         if existing_file is not None:
             tmp_path.unlink(missing_ok=True)
+            if existing_file.deleted_at is not None:
+                existing_file.deleted_at = None
             dup = db.scalars(
                 select(TaskAttachment).where(
                     TaskAttachment.task_id == task_id,
@@ -323,7 +370,7 @@ def link_existing_file(
             details={"work_item_id": work_item_id},
         )
     stored = db.get(StoredFile, payload.file_id)
-    if stored is None:
+    if stored is None or stored.deleted_at is not None:
         raise AppError(
             status_code=404,
             code="FILE_NOT_FOUND",
@@ -373,7 +420,7 @@ def link_existing_file_to_task(
             details={"task_id": task_id},
         )
     stored = db.get(StoredFile, payload.file_id)
-    if stored is None:
+    if stored is None or stored.deleted_at is not None:
         raise AppError(
             status_code=404,
             code="FILE_NOT_FOUND",
@@ -491,7 +538,10 @@ def list_files(
     q: str | None = None,
     content_type: str | None = None,
     orphans_only: bool = False,
+    settings: Settings | None = None,
 ) -> list[StoredFileRead]:
+    if settings is not None:
+        purge_expired_file_trash(db, settings)
     wi_ref_subq = (
         select(
             WorkItemAttachment.file_id,
@@ -518,6 +568,7 @@ def list_files(
         )
         .outerjoin(wi_ref_subq, StoredFile.id == wi_ref_subq.c.file_id)
         .outerjoin(task_ref_subq, StoredFile.id == task_ref_subq.c.file_id)
+        .where(StoredFile.deleted_at.is_(None))
         .order_by(StoredFile.created_at.desc(), StoredFile.id.desc())
     )
     rows = db.execute(stmt).all()
@@ -554,7 +605,7 @@ def list_files(
 
 def update_file(db: Session, file_id: int, payload: StoredFileUpdate) -> StoredFileDetail:
     stored = db.get(StoredFile, file_id)
-    if stored is None:
+    if stored is None or stored.deleted_at is not None:
         raise AppError(
             status_code=404,
             code="FILE_NOT_FOUND",
@@ -571,7 +622,7 @@ def update_file(db: Session, file_id: int, payload: StoredFileUpdate) -> StoredF
 def get_file_detail(db: Session, file_id: int) -> StoredFileDetail:
     stored = db.scalars(
         select(StoredFile)
-        .where(StoredFile.id == file_id)
+        .where(StoredFile.id == file_id, StoredFile.deleted_at.is_(None))
         .options(
             selectinload(StoredFile.attachments)
             .selectinload(WorkItemAttachment.work_item)
@@ -647,9 +698,10 @@ def get_file_for_download(db: Session, settings: Settings, file_id: int) -> tupl
 
 
 def delete_file(db: Session, settings: Settings, file_id: int, force: bool = False) -> None:
+    _ = settings
     stored = db.scalars(
         select(StoredFile)
-        .where(StoredFile.id == file_id)
+        .where(StoredFile.id == file_id, StoredFile.deleted_at.is_(None))
         .options(
             selectinload(StoredFile.attachments),
             selectinload(StoredFile.task_attachments),
@@ -672,7 +724,6 @@ def delete_file(db: Session, settings: Settings, file_id: int, force: bool = Fal
             details={"file_id": file_id, "reference_count": total_refs},
         )
 
-    rel_path = stored.stored_path
     if force:
         for att in list(stored.attachments):
             db.delete(att)
@@ -680,36 +731,132 @@ def delete_file(db: Session, settings: Settings, file_id: int, force: bool = Fal
             db.delete(task_att)
         db.flush()
 
-    db.delete(stored)
+    stored.deleted_at = utcnow()
     db.commit()
-
-    physical_path = settings.upload_dir / rel_path
-    physical_path.unlink(missing_ok=True)
 
 
 def cleanup_orphan_files(db: Session, settings: Settings) -> OrphanCleanupResult:
+    _ = settings
     wi_refs = select(WorkItemAttachment.file_id).distinct()
     task_refs = select(TaskAttachment.file_id).distinct()
     orphans = db.scalars(
         select(StoredFile).where(
+            StoredFile.deleted_at.is_(None),
             StoredFile.id.not_in(wi_refs),
             StoredFile.id.not_in(task_refs),
+        )
+    ).all()
+
+    now = utcnow()
+    deleted_count = 0
+    freed_bytes = 0
+    for stored in orphans:
+        deleted_count += 1
+        freed_bytes += stored.file_size
+        stored.deleted_at = now
+
+    db.commit()
+    return OrphanCleanupResult(deleted_count=deleted_count, freed_bytes=freed_bytes)
+
+
+def list_trashed_files(db: Session, settings: Settings) -> list[TrashedFileRead]:
+    purge_expired_file_trash(db, settings)
+    rows = db.scalars(
+        select(StoredFile)
+        .where(StoredFile.deleted_at.is_not(None))
+        .order_by(StoredFile.deleted_at.desc(), StoredFile.id.desc())
+    ).all()
+    results: list[TrashedFileRead] = []
+    for stored in rows:
+        assert stored.deleted_at is not None
+        deleted_utc = _ensure_utc(stored.deleted_at)
+        results.append(
+            TrashedFileRead(
+                id=stored.id,
+                sha256_hash=stored.sha256_hash,
+                original_filename=stored.original_filename,
+                description=stored.description,
+                content_type=stored.content_type,
+                file_size=stored.file_size,
+                created_at=stored.created_at,
+                deleted_at=deleted_utc,
+                expires_at=deleted_utc + timedelta(days=TRASH_RETENTION_DAYS),
+            )
+        )
+    return results
+
+
+def restore_file(db: Session, file_id: int) -> StoredFileDetail:
+    stored = db.get(StoredFile, file_id)
+    if stored is None or stored.deleted_at is None:
+        raise AppError(
+            status_code=404,
+            code="TRASHED_FILE_NOT_FOUND",
+            message="ゴミ箱に指定されたファイルが見つかりません。",
+            details={"file_id": file_id},
+        )
+    stored.deleted_at = None
+    db.commit()
+    return get_file_detail(db, file_id)
+
+
+def permanently_delete_file(db: Session, settings: Settings, file_id: int) -> None:
+    stored = db.scalars(
+        select(StoredFile)
+        .where(StoredFile.id == file_id, StoredFile.deleted_at.is_not(None))
+        .options(
+            selectinload(StoredFile.attachments),
+            selectinload(StoredFile.task_attachments),
+        )
+    ).first()
+    if stored is None:
+        raise AppError(
+            status_code=404,
+            code="TRASHED_FILE_NOT_FOUND",
+            message="ゴミ箱に指定されたファイルが見つかりません。",
+            details={"file_id": file_id},
+        )
+    rel_path = stored.stored_path
+    for att in list(stored.attachments):
+        db.delete(att)
+    for task_att in list(stored.task_attachments):
+        db.delete(task_att)
+    db.flush()
+    db.delete(stored)
+    db.commit()
+    (settings.upload_dir / rel_path).unlink(missing_ok=True)
+
+
+def purge_file_trash(
+    db: Session, settings: Settings, payload: FileTrashPurgeRequest
+) -> OrphanCleanupResult:
+    if not payload.file_ids:
+        return OrphanCleanupResult(deleted_count=0, freed_bytes=0)
+
+    targets = db.scalars(
+        select(StoredFile)
+        .where(StoredFile.id.in_(set(payload.file_ids)), StoredFile.deleted_at.is_not(None))
+        .options(
+            selectinload(StoredFile.attachments),
+            selectinload(StoredFile.task_attachments),
         )
     ).all()
 
     deleted_count = 0
     freed_bytes = 0
     paths_to_remove: list[Path] = []
-
-    for stored in orphans:
+    for stored in targets:
+        for att in list(stored.attachments):
+            db.delete(att)
+        for task_att in list(stored.task_attachments):
+            db.delete(task_att)
         deleted_count += 1
         freed_bytes += stored.file_size
         paths_to_remove.append(settings.upload_dir / stored.stored_path)
         db.delete(stored)
 
-    db.commit()
-
-    for path in paths_to_remove:
-        path.unlink(missing_ok=True)
-
+    if deleted_count > 0:
+        db.commit()
+        for path in paths_to_remove:
+            path.unlink(missing_ok=True)
     return OrphanCleanupResult(deleted_count=deleted_count, freed_bytes=freed_bytes)

@@ -8,7 +8,7 @@ from app.models.ledger import (
     RetrospectiveCommentCheck,
     Risk,
 )
-from app.models.note import Note, NoteFolder
+from app.models.note import Note, NoteFolder, NoteVersion
 from app.models.task import Task
 from app.models.work_item import WorkItem
 
@@ -22,6 +22,7 @@ __all__ = [
     "WorkItemAttachment",
     "NoteFolder",
     "Note",
+    "NoteVersion",
     "Retrospective",
     "RetrospectiveCommentCheck",
     "RetrospectiveAction",

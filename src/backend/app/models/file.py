@@ -9,6 +9,7 @@ from app.models.task import utcnow
 
 class StoredFile(Base):
     __tablename__ = "stored_files"
+    __table_args__ = (Index("idx_stored_files_deleted_at", "deleted_at"),)
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     sha256_hash: Mapped[str] = mapped_column(String(64), nullable=False, unique=True)
@@ -17,6 +18,9 @@ class StoredFile(Base):
     description: Mapped[str] = mapped_column(Text, nullable=False, default="")
     content_type: Mapped[str] = mapped_column(String(128), nullable=False)
     file_size: Mapped[int] = mapped_column(Integer, nullable=False)
+    deleted_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True, default=None
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=utcnow
     )

@@ -13,7 +13,10 @@ import type {
   LessonType,
   NoteDetail,
   NoteFolder,
+  NoteTrashPurgeResult,
+  NoteTrashResponse,
   NoteTreeResponse,
+  NoteVersion,
   PeriodReportResponse,
   Priority,
   Retrospective,
@@ -33,6 +36,7 @@ import type {
   TaskStatus,
   TaskSummary,
   TaskZipImportResult,
+  TrashedFile,
   WorkItemComment,
   WorkItemDetail,
 } from "../types/api";
@@ -376,6 +380,22 @@ export const api = {
       method: "DELETE",
     });
   },
+  listTrashedFiles(): Promise<TrashedFile[]> {
+    return request<TrashedFile[]>("/files/trash");
+  },
+  restoreFile(fileId: number): Promise<StoredFileDetail> {
+    return request<StoredFileDetail>(`/files/${fileId}/restore`, { method: "POST" });
+  },
+  permanentlyDeleteFile(fileId: number): Promise<void> {
+    return request<void>(`/files/${fileId}/permanent`, { method: "DELETE" });
+  },
+  purgeFileTrash(fileIds: number[]): Promise<{ deleted_count: number; freed_bytes: number }> {
+    return request<{ deleted_count: number; freed_bytes: number }>("/files/trash/purge", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ file_ids: fileIds }),
+    });
+  },
 
   // Export & Import
   getExportUrl(format: "zip" | "json"): string {
@@ -451,6 +471,39 @@ export const api = {
   },
   getNoteDownloadUrl(noteId: number): string {
     return `${API_BASE}/notes/${noteId}/download`;
+  },
+  getNoteTrash(): Promise<NoteTrashResponse> {
+    return request<NoteTrashResponse>("/notes/trash");
+  },
+  restoreNote(noteId: number): Promise<NoteDetail> {
+    return request<NoteDetail>(`/notes/${noteId}/restore`, { method: "POST" });
+  },
+  restoreNoteFolder(folderId: number): Promise<NoteFolder> {
+    return request<NoteFolder>(`/note-folders/${folderId}/restore`, { method: "POST" });
+  },
+  permanentlyDeleteNote(noteId: number): Promise<void> {
+    return request<void>(`/notes/${noteId}/permanent`, { method: "DELETE" });
+  },
+  permanentlyDeleteNoteFolder(folderId: number): Promise<void> {
+    return request<void>(`/note-folders/${folderId}/permanent`, { method: "DELETE" });
+  },
+  purgeNoteTrash(payload: {
+    note_ids: number[];
+    folder_ids: number[];
+  }): Promise<NoteTrashPurgeResult> {
+    return request<NoteTrashPurgeResult>("/notes/trash/purge", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+  },
+  listNoteVersions(noteId: number): Promise<NoteVersion[]> {
+    return request<NoteVersion[]>(`/notes/${noteId}/versions`);
+  },
+  restoreNoteVersion(noteId: number, versionId: number): Promise<NoteDetail> {
+    return request<NoteDetail>(`/notes/${noteId}/versions/${versionId}/restore`, {
+      method: "POST",
+    });
   },
 
   // Period Activity Reports

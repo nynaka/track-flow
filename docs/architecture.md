@@ -780,9 +780,35 @@ FastAPI の例外ハンドラで一貫した JSON 形式を返す：
   - `/api/v1/ledgers/lessons`・`/risks`・`/checklists`（各台帳 CRUD、`source_action_id` 指定時に元 Action の登録済みフラグを自動設定）
 - **フロントエンド（`components/CommentTagSelector.tsx`, `components/RetrospectiveKanbanTab.tsx`, `components/ActionCandidatesPanel.tsx`, `pages/LedgersPage.tsx`, `pages/NotesPage.tsx`, `pages/TaskDetailPage.tsx`, `components/WorkItemModal.tsx`）**:
   - タスク詳細・作業項目モーダルのコメント作成／編集に複数タグ選択 UI とバッジ表示を提供。
-  - `/ledgers?tab=retrospectives|lessons|risks|checklists` で 4 タブ構成を提供。振り返りタブは 5 カラム（Keep / Problem / Try / Knowledge / Action）のカンバンボード形式で、各カードに処理済みチェックボックスを備え、デフォルトで未処理項目を表示しつつ種別（カラム）ごとに未処理／処理済みを独立して切り替えられる（自タスク・子タスク処理済みコメントも背景色とバッジで識別可能）。また Keep / Problem / Try / Knowledge の各カードから分類（複数可）を選んで「そのままコピー」または「編集してコピー」で Action へ直接転記できる。
+  - `/ledgers?tab=retrospectives|lessons|risks|checklists` で 4 タブ構成を提供。振り返りタブは横幅確保と編集性向上のため、ボード内を 3 タブ（「KPT（Keep / Problem / Try の 3 カラム）」「Knowledge」「Action」）で切り替える構成とし、各タブに未処理／総件数バッジを表示する。各カードに処理済みチェックボックスを備え、デフォルトで未処理項目を表示しつつ種別（カラム）ごとに未処理／処理済みを独立して切り替えられる（自タスク・子タスク処理済みコメントも背景色とバッジで識別可能）。また Keep / Problem / Try / Knowledge の各カードから分類（複数可）を選んで「そのままコピー」または「編集してコピー」（自動で Action タブへ切替）で Action へ直接転記できる。
   - 教訓・リスク管理・チェックリスト各タブ上部に `ActionCandidatesPanel` を配置し、候補からの登録および通常の新規登録の両方を提供。
   - ノート画面（`/notes`）上部に未反映の Knowledge Action 候補一覧を表示し、手動でノートへ反映後に「反映済みにする」ボタンで非表示化する。
 - **横断連携**:
   - `search_service.py` に `checklist` を追加し、`retrospective` の検索対象に Action 本文を含める。
-  - `transfer_service.py` の `SUPPORTED_FORMAT_VERSION` を `"2.1"` に更新し、コメントタグ・コメントチェック・Action（`is_completed` 含む）・チェックリストを含む全データのエクスポート／インポートおよび旧 `"1.0"`〜`"2.0"` バックアップの後方互換インポートを維持する。
+  - `transfer_service.py` の `SUPPORTED_FORMAT_VERSION` を `"2.2"` に更新し、コメントタグ・コメントチェック・Action（`is_completed` 含む）・チェックリスト、およびゴミ箱の `deleted_at`（`note_folders` / `notes` / `stored_files`）を含む全データのエクスポート／インポートおよび旧 `"1.0"`〜`"2.1"` バックアップの後方互換インポートを維持する。
+
+## 14. ノート・ファイル管理 ゴミ箱機能設計
+
+- **データモデル（マイグレーション `0013_add_trash_deleted_at`）**:
+  - `note_folders.deleted_at`, `notes.deleted_at`, `stored_files.deleted_at`（`DateTime(timezone=True)`, `nullable=True`, 各インデックス付与）を追加。
+- **サービス・自動パージ（`note_service.py`, `file_service.py`）**:
+  - 保持期間定数 `TRASH_RETENTION_DAYS = 90`。通常一覧／ゴミ箱一覧の取得時に `deleted_at <= now - 90日` のレコードを自動永続削除（ファイルはストレージ上の物理ファイルも削除）する。
+  - ノートフォルダの通常削除時は配下の子孫フォルダ・ノートへ同一タイムスタンプで `deleted_at` を付与。子ノートの単独復元時に親フォルダがゴミ箱内であれば `folder_id = None` へ昇格して復元する。
+  - ファイル管理でゴミ箱内のファイルと同一 SHA-256 ハッシュが再アップロードされた場合は、`deleted_at = None` に戻して自動復元・重複排除リンクする。
+  - `search_service.py` は `deleted_at IS NULL` のノートおよびファイルのみを検索対象とする。
+- **API（`app/api/notes.py`, `app/api/files.py`）**:
+  - ノート: `GET /api/v1/notes/trash`, `POST /api/v1/notes/{id}/restore`, `POST /api/v1/note-folders/{id}/restore`, `DELETE /api/v1/notes/{id}/permanent`, `DELETE /api/v1/note-folders/{id}/permanent`, `POST /api/v1/notes/trash/purge`
+  - ファイル: `GET /api/v1/files/trash`, `POST /api/v1/files/{id}/restore`, `DELETE /api/v1/files/{id}/permanent`, `POST /api/v1/files/trash/purge`
+- **フロントエンド（`pages/NotesPage.tsx`, `pages/FilesPage.tsx`, `utils/trash.ts`）**:
+  - 各画面に「一覧 / ゴミ箱（件数バッジ）」タブを配置し、90 日自動削除の案内、削除日時・残り日数表示、個別復元・個別完全削除、および複数選択による一括完全削除 UI を提供。
+
+## 15. ノート バージョン管理・差分表示設計
+
+- **データモデル（マイグレーション `0014_add_note_versions`）**:
+  - `note_versions` テーブル（`id`, `note_id` FK `ON DELETE CASCADE`, `version_number`（`UNIQUE(note_id, version_number)`）, `title`, `content`, `created_at`）。
+- **サービス・API（`note_service.py`, `app/api/notes.py`）**:
+  - `update_note` で `title` または `content` に差分がある場合、更新前のスナップショットを次の連番で `note_versions` に保存。
+  - `GET /api/v1/notes/{note_id}/versions`（降順の履歴一覧）、`POST /api/v1/notes/{note_id}/versions/{version_id}/restore`（復元前の現在内容を自動スナップショットしてから指定版へ復元）。`NoteDetail` に `version_count` を含める。
+  - `transfer_service.py` の `SUPPORTED_FORMAT_VERSION` を `"2.3"` に更新し、`note_versions` のエクスポート／インポートおよび旧 `"1.0"`〜`"2.2"` との後方互換を維持。
+- **フロントエンド（`utils/diff.ts`, `components/NoteVersionHistoryModal.tsx`, `pages/NotesPage.tsx`）**:
+  - `computeLineDiff`（LCS ベースの行単位差分計算）で「最新版との差分」「直前の版との差分」を行番号・`+`/`-` ハイライト・増減行数付きで表示し、ワンクリック（確認付き）で復元できるモーダルを提供。

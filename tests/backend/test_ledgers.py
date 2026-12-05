@@ -388,11 +388,11 @@ def test_search_and_transfer_v2_and_v19_compat(client: TestClient) -> None:
         json={"is_completed": True},
     )
 
-    # Export JSON v2.1 includes tags, actions, comment_checks, checklists
+    # Export JSON v2.3 includes tags, actions, comment_checks, checklists
     exported = client.get("/api/v1/export?format=json")
     assert exported.status_code == 200
     payload = exported.json()
-    assert payload["manifest"]["format_version"] == "2.1"
+    assert payload["manifest"]["format_version"] == "2.3"
     assert payload["manifest"]["counts"]["retrospectives"] == 1
     assert payload["manifest"]["counts"]["retrospective_actions"] == 1
     assert payload["manifest"]["counts"]["retrospective_comment_checks"] == 1

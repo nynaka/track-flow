@@ -88,7 +88,7 @@ def test_file_upload_deduplication_and_conflict(
     assert r_del_ref.status_code == 409
     assert r_del_ref.json()["error"]["code"] == "FILE_IN_USE"
 
-    # Unlink att2 -> becomes orphan -> cleanup deletes DB & physical file
+    # Unlink att2 -> becomes orphan -> cleanup moves to trash (physical file preserved until purge)
     assert client.delete(f"/api/v1/attachments/{att2['id']}").status_code == 204
     orphans = client.get("/api/v1/files", params={"orphans_only": True}).json()
     assert len(orphans) == 1
@@ -97,6 +97,10 @@ def test_file_upload_deduplication_and_conflict(
     cleanup = client.delete("/api/v1/files/orphans")
     assert cleanup.status_code == 200
     assert cleanup.json()["deleted_count"] == 1
+    assert stored_path.exists()
+
+    # Permanent delete from trash removes DB & physical file
+    assert client.delete(f"/api/v1/files/{att1['file_id']}/permanent").status_code == 204
     assert not stored_path.exists()
 
 
@@ -235,13 +239,16 @@ def test_task_attachments_crud_dedup_and_orphan_protection(
     assert client.get(f"/api/v1/tasks/{t1}").json()["attachments"] == []
     assert client.get(f"/api/v1/files/{att1['file_id']}").json()["reference_count"] == 1
 
-    # Force delete removes remaining task attachment and physical file
+    # Force delete removes remaining task attachment and moves file to trash
     stored_path = test_settings.upload_dir / expected_hash[:2] / expected_hash[2:4] / expected_hash
     assert stored_path.exists()
     r_force = client.delete(f"/api/v1/files/{att1['file_id']}", params={"force": True})
     assert r_force.status_code == 204
-    assert not stored_path.exists()
+    assert stored_path.exists()
     assert client.get(f"/api/v1/tasks/{t2}").json()["attachments"] == []
+    # Permanent delete removes physical file
+    assert client.delete(f"/api/v1/files/{att1['file_id']}/permanent").status_code == 204
+    assert not stored_path.exists()
 
 
 def test_stored_file_description_update_and_search(client: TestClient) -> None:

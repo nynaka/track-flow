@@ -58,10 +58,65 @@ class NoteDetail(BaseModel):
     title: str
     content: str
     ancestors: list[NoteFolderAncestor] = []
+    version_count: int = 0
     created_at: datetime
     updated_at: datetime
+
+
+class NoteVersionRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    note_id: int
+    version_number: int
+    title: str
+    content: str
+    created_at: datetime
 
 
 class NoteTreeResponse(BaseModel):
     folders: list[NoteFolderRead]
     notes: list[NoteSummary]
+
+
+class TrashedNoteFolderRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    parent_id: int | None
+    name: str
+    folder_path: str = ""
+    deleted_at: datetime
+    expires_at: datetime
+    created_at: datetime
+    updated_at: datetime
+
+
+class TrashedNoteRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    folder_id: int | None
+    folder_path: str = ""
+    title: str
+    content_preview: str = ""
+    deleted_at: datetime
+    expires_at: datetime
+    created_at: datetime
+    updated_at: datetime
+
+
+class NoteTrashResponse(BaseModel):
+    retention_days: int
+    folders: list[TrashedNoteFolderRead]
+    notes: list[TrashedNoteRead]
+
+
+class NoteTrashPurgeRequest(BaseModel):
+    note_ids: list[int] = Field(default_factory=list)
+    folder_ids: list[int] = Field(default_factory=list)
+
+
+class NoteTrashPurgeResult(BaseModel):
+    deleted_notes: int
+    deleted_folders: int

@@ -29,7 +29,7 @@ from app.models.ledger import (
     RiskLevel,
     RiskStatus,
 )
-from app.models.note import Note, NoteFolder
+from app.models.note import Note, NoteFolder, NoteVersion
 from app.models.task import ArchiveState, Priority, Task, TaskStatus, utcnow
 from app.models.work_item import WorkItem
 from app.schemas.transfer import (
@@ -42,6 +42,7 @@ from app.schemas.transfer import (
     ExportManifest,
     ExportNoteFolderRecord,
     ExportNoteRecord,
+    ExportNoteVersionRecord,
     ExportRetrospectiveActionRecord,
     ExportRetrospectiveCommentCheckRecord,
     ExportRetrospectiveRecord,
@@ -57,7 +58,7 @@ from app.schemas.transfer import (
 )
 from app.services.file_service import compute_relative_storage_path, sanitize_filename
 
-SUPPORTED_FORMAT_VERSION = "2.1"
+SUPPORTED_FORMAT_VERSION = "2.3"
 ACCEPTED_FORMAT_VERSIONS = {
     "1.0",
     "1.1",
@@ -71,6 +72,8 @@ ACCEPTED_FORMAT_VERSIONS = {
     "1.9",
     "2.0",
     "2.1",
+    "2.2",
+    "2.3",
 }
 
 
@@ -84,6 +87,7 @@ def build_export_bundle(db: Session, includes_files: bool) -> ExportBundle:
     task_attachments = db.scalars(select(TaskAttachment).order_by(TaskAttachment.id)).all()
     note_folders = db.scalars(select(NoteFolder).order_by(NoteFolder.id)).all()
     notes = db.scalars(select(Note).order_by(Note.id)).all()
+    note_versions = db.scalars(select(NoteVersion).order_by(NoteVersion.id)).all()
     retrospectives = db.scalars(select(Retrospective).order_by(Retrospective.id)).all()
     retrospective_actions = db.scalars(
         select(RetrospectiveAction).order_by(RetrospectiveAction.id)
@@ -159,6 +163,7 @@ def build_export_bundle(db: Session, includes_files: bool) -> ExportBundle:
                 description=f.description,
                 content_type=f.content_type,
                 file_size=f.file_size,
+                deleted_at=f.deleted_at,
                 created_at=f.created_at,
             )
             for f in stored_files
@@ -192,6 +197,7 @@ def build_export_bundle(db: Session, includes_files: bool) -> ExportBundle:
                 id=nf.id,
                 parent_id=nf.parent_id,
                 name=nf.name,
+                deleted_at=nf.deleted_at,
                 created_at=nf.created_at,
                 updated_at=nf.updated_at,
             )
@@ -203,10 +209,22 @@ def build_export_bundle(db: Session, includes_files: bool) -> ExportBundle:
                 folder_id=n.folder_id,
                 title=n.title,
                 content=n.content,
+                deleted_at=n.deleted_at,
                 created_at=n.created_at,
                 updated_at=n.updated_at,
             )
             for n in notes
+        ],
+        note_versions=[
+            ExportNoteVersionRecord(
+                id=nv.id,
+                note_id=nv.note_id,
+                version_number=nv.version_number,
+                title=nv.title,
+                content=nv.content,
+                created_at=nv.created_at,
+            )
+            for nv in note_versions
         ],
         retrospectives=[
             ExportRetrospectiveRecord(
@@ -314,6 +332,7 @@ def build_export_bundle(db: Session, includes_files: bool) -> ExportBundle:
             task_attachments=len(data.task_attachments),
             note_folders=len(data.note_folders),
             notes=len(data.notes),
+            note_versions=len(data.note_versions),
             retrospectives=len(data.retrospectives),
             retrospective_actions=len(data.retrospective_actions),
             retrospective_comment_checks=len(data.retrospective_comment_checks),
@@ -668,6 +687,7 @@ def execute_import_bytes(
             db.execute(delete(WorkItem))
             db.execute(delete(Task))
             db.execute(delete(StoredFile))
+            db.execute(delete(NoteVersion))
             db.execute(delete(Note))
             db.execute(delete(NoteFolder))
             db.flush()
@@ -772,6 +792,7 @@ def execute_import_bytes(
                 description=sf.description,
                 content_type=sf.content_type,
                 file_size=sf.file_size,
+                deleted_at=sf.deleted_at,
                 created_at=sf.created_at or utcnow(),
             )
             db.add(model_sf)
@@ -813,6 +834,7 @@ def execute_import_bytes(
             model_nf = NoteFolder(
                 parent_id=None,
                 name=nf.name,
+                deleted_at=nf.deleted_at,
                 created_at=nf.created_at or now,
                 updated_at=nf.updated_at or now,
             )
@@ -826,15 +848,31 @@ def execute_import_bytes(
                 new_folders[nf.id].parent_id = nf_id_map[nf.parent_id]
         db.flush()
 
+        note_id_map: dict[int, int] = {}
         for n in data.notes:
             now = utcnow()
+            model_n = Note(
+                folder_id=nf_id_map[n.folder_id] if n.folder_id is not None else None,
+                title=n.title,
+                content=n.content,
+                deleted_at=n.deleted_at,
+                created_at=n.created_at or now,
+                updated_at=n.updated_at or now,
+            )
+            db.add(model_n)
+            db.flush()
+            note_id_map[n.id] = model_n.id
+
+        for nv in data.note_versions:
+            if nv.note_id not in note_id_map:
+                continue
             db.add(
-                Note(
-                    folder_id=nf_id_map[n.folder_id] if n.folder_id is not None else None,
-                    title=n.title,
-                    content=n.content,
-                    created_at=n.created_at or now,
-                    updated_at=n.updated_at or now,
+                NoteVersion(
+                    note_id=note_id_map[nv.note_id],
+                    version_number=nv.version_number,
+                    title=nv.title,
+                    content=nv.content,
+                    created_at=nv.created_at or utcnow(),
                 )
             )
 
