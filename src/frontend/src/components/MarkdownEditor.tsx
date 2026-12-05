@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { copyTextToClipboard } from "../utils/clipboard";
 import {
   applyMarkdownTabIndent,
@@ -17,6 +17,9 @@ interface MarkdownEditorProps {
   placeholder?: string;
   rows?: number;
   label?: string;
+  headerAction?: ReactNode;
+  textareaClassName?: string;
+  previewClassName?: string;
   defaultMode?: MarkdownEditorMode;
   tabOrder?: readonly MarkdownEditorMode[];
 }
@@ -35,6 +38,9 @@ export function MarkdownEditor({
   placeholder = "Markdown 形式で記述できます（GFM / GitHub Alerts / MkDocs / Docusaurus / Mermaid / 数式対応）",
   rows = 6,
   label,
+  headerAction,
+  textareaClassName = "",
+  previewClassName = "",
   defaultMode = "write",
   tabOrder = DEFAULT_TAB_ORDER,
 }: MarkdownEditorProps) {
@@ -150,8 +156,11 @@ export function MarkdownEditor({
 
   return (
     <div className="space-y-1.5">
-      <div className="flex items-center justify-between">
-        {label ? <span className="text-xs font-semibold text-slate-700">{label}</span> : <span />}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-3">
+          {label ? <span className="text-xs font-semibold text-slate-700">{label}</span> : null}
+          {headerAction}
+        </div>
         <div className="inline-flex rounded-lg bg-slate-100 p-0.5">
           {tabOrder.map((tab) => tabBtn(tab))}
         </div>
@@ -167,11 +176,13 @@ export function MarkdownEditor({
             onCopy={handleCopy}
             rows={rows}
             placeholder={placeholder}
-            className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-sm text-slate-900 shadow-xs focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500/20"
+            className={`w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-sm text-slate-900 shadow-xs focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500/20 ${textareaClassName}`.trim()}
           />
         )}
         {(mode === "preview" || mode === "split") && (
-          <div className="min-h-[140px] rounded-lg border border-slate-200 bg-white p-3">
+          <div
+            className={`min-h-[140px] rounded-lg border border-slate-200 bg-white p-3 ${previewClassName}`.trim()}
+          >
             <MarkdownView content={value} emptyMessage="プレビューする内容がありません。" />
           </div>
         )}

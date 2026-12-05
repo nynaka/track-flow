@@ -11,6 +11,7 @@ import {
   GripVertical,
   History,
   Inbox,
+  Keyboard,
   Pencil,
   RotateCcw,
   Save,
@@ -22,6 +23,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { api, ApiError } from "../api/client";
 import { MarkdownEditor } from "../components/MarkdownEditor";
+import { MarkdownShortcutsModal } from "../components/MarkdownShortcutsModal";
 import { MarkdownView } from "../components/MarkdownView";
 import { NoteVersionHistoryModal } from "../components/NoteVersionHistoryModal";
 import type {
@@ -130,6 +132,7 @@ export function NotesPage() {
   const [noteCandidates, setNoteCandidates] = useState<RetrospectiveAction[]>([]);
   const [showCandidates, setShowCandidates] = useState(true);
   const [showHistoryModal, setShowHistoryModal] = useState(false);
+  const [showShortcutsModal, setShowShortcutsModal] = useState(false);
 
   // Trash tab state
   const [activeTab, setActiveTab] = useState<"notes" | "trash">("notes");
@@ -1432,9 +1435,21 @@ export function NotesPage() {
               <div className="flex-1">
                 <MarkdownEditor
                   label="内容（Markdown / Mermaid 対応）"
+                  headerAction={
+                    <button
+                      type="button"
+                      onClick={() => setShowShortcutsModal(true)}
+                      className="inline-flex items-center gap-1 text-xs font-medium text-blue-700 hover:text-blue-800 hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600"
+                    >
+                      <Keyboard className="h-3.5 w-3.5" aria-hidden="true" />
+                      ショートカット一覧
+                    </button>
+                  }
                   value={draftContent}
                   onChange={setDraftContent}
-                  rows={15}
+                  rows={20}
+                  textareaClassName="min-h-[55vh] lg:min-h-[62vh] resize-y"
+                  previewClassName="min-h-[55vh] lg:min-h-[62vh]"
                 />
               </div>
             </form>
@@ -1526,6 +1541,11 @@ export function NotesPage() {
       )}
 
       {/* Folder Create / Edit Modal */}
+      <MarkdownShortcutsModal
+        isOpen={showShortcutsModal}
+        onClose={() => setShowShortcutsModal(false)}
+      />
+
       {showHistoryModal && selectedNote && (
         <NoteVersionHistoryModal
           note={selectedNote}
