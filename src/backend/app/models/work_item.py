@@ -69,5 +69,5 @@ class WorkItem(Base):
         back_populates="work_item",
         cascade="all, delete-orphan",
         passive_deletes=True,
-        order_by="WorkItemComment.created_at, WorkItemComment.id",
+        order_by="WorkItemComment.created_at.desc(), WorkItemComment.id.desc()",
     )

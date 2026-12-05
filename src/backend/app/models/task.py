@@ -97,7 +97,7 @@ class Task(Base):
         back_populates="task",
         cascade="all, delete-orphan",
         passive_deletes=True,
-        order_by="TaskComment.created_at, TaskComment.id",
+        order_by="TaskComment.created_at.desc(), TaskComment.id.desc()",
     )
     attachments: Mapped[list["TaskAttachment"]] = relationship(  # noqa: F821
         "TaskAttachment",

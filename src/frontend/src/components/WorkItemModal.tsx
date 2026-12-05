@@ -528,7 +528,13 @@ export function WorkItemModal({
               作業項目コメント ({item.comments.length})
             </h3>
             <div className="space-y-2">
-              {item.comments.map((c) => (
+              {[...item.comments]
+                .sort(
+                  (a, b) =>
+                    new Date(b.created_at).getTime() - new Date(a.created_at).getTime() ||
+                    b.id - a.id,
+                )
+                .map((c) => (
                 <div key={c.id} className="rounded-xl border border-slate-200 p-3">
                   {editingCommentId === c.id ? (
                     <div className="space-y-2">

@@ -954,7 +954,12 @@ export function TaskDetailPage() {
         </h2>
 
         <div className="space-y-3">
-          {task.comments.map((c) => (
+          {[...task.comments]
+            .sort(
+              (a, b) =>
+                new Date(b.created_at).getTime() - new Date(a.created_at).getTime() || b.id - a.id,
+            )
+            .map((c) => (
             <div key={c.id} className="rounded-xl border border-slate-200 p-4">
               {editingCommentId === c.id ? (
                 <div className="space-y-2">

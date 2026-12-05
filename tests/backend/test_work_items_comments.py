@@ -1,4 +1,8 @@
+from datetime import UTC, datetime
+
+from app.models.comment import TaskComment, WorkItemComment
 from fastapi.testclient import TestClient
+from sqlalchemy.orm import Session
 
 
 def test_work_item_crud_and_schedule(client: TestClient) -> None:
@@ -252,3 +256,67 @@ def test_work_item_progress_crud_and_validation(client: TestClient) -> None:
 
     r_over = client.patch(f"/api/v1/work-items/{item_id}", json={"progress": 101})
     assert r_over.status_code == 422
+
+
+def test_task_and_work_item_comments_ordered_desc_by_created_at(
+    client: TestClient, db_session: Session
+) -> None:
+    task = client.post("/api/v1/tasks", json={"title": "Order Test Task"}).json()
+    item = client.post(
+        f"/api/v1/tasks/{task['id']}/work-items", json={"title": "Order Test Item"}
+    ).json()
+
+    tc1 = client.post(
+        f"/api/v1/tasks/{task['id']}/comments", json={"body": "old task comment"}
+    ).json()
+    tc2 = client.post(
+        f"/api/v1/tasks/{task['id']}/comments", json={"body": "new task comment"}
+    ).json()
+    tc3 = client.post(
+        f"/api/v1/tasks/{task['id']}/comments", json={"body": "mid task comment"}
+    ).json()
+
+    wc1 = client.post(
+        f"/api/v1/work-items/{item['id']}/comments", json={"body": "old wi comment"}
+    ).json()
+    wc2 = client.post(
+        f"/api/v1/work-items/{item['id']}/comments", json={"body": "new wi comment"}
+    ).json()
+    wc3 = client.post(
+        f"/api/v1/work-items/{item['id']}/comments", json={"body": "mid wi comment"}
+    ).json()
+
+    # Explicitly set created_at timestamps out of ID order to verify timestamp-based desc sorting
+    db_session.get(TaskComment, tc1["id"]).created_at = datetime(2026, 4, 1, 9, 0, tzinfo=UTC)
+    db_session.get(TaskComment, tc2["id"]).created_at = datetime(2026, 4, 3, 9, 0, tzinfo=UTC)
+    db_session.get(TaskComment, tc3["id"]).created_at = datetime(2026, 4, 2, 9, 0, tzinfo=UTC)
+
+    db_session.get(WorkItemComment, wc1["id"]).created_at = datetime(
+        2026, 4, 1, 9, 0, tzinfo=UTC
+    )
+    db_session.get(WorkItemComment, wc2["id"]).created_at = datetime(
+        2026, 4, 3, 9, 0, tzinfo=UTC
+    )
+    db_session.get(WorkItemComment, wc3["id"]).created_at = datetime(
+        2026, 4, 2, 9, 0, tzinfo=UTC
+    )
+    db_session.commit()
+
+    td = client.get(f"/api/v1/tasks/{task['id']}").json()
+    assert [c["body"] for c in td["comments"]] == [
+        "new task comment",
+        "mid task comment",
+        "old task comment",
+    ]
+    assert [c["body"] for c in td["work_items"][0]["comments"]] == [
+        "new wi comment",
+        "mid wi comment",
+        "old wi comment",
+    ]
+
+    wid = client.get(f"/api/v1/work-items/{item['id']}").json()
+    assert [c["body"] for c in wid["comments"]] == [
+        "new wi comment",
+        "mid wi comment",
+        "old wi comment",
+    ]
