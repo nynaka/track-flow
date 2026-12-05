@@ -1,13 +1,31 @@
 import type {
+  ActionTarget,
   ArchiveState,
   Attachment,
+  ChecklistItem,
+  ChecklistPhase,
+  CommentSourceType,
+  CommentTag,
+  FileFolder,
   ImportResult,
   ImportValidationResult,
+  LessonCategory,
+  LessonLearned,
+  LessonType,
   NoteDetail,
   NoteFolder,
+  NoteTrashPurgeResult,
+  NoteTrashResponse,
   NoteTreeResponse,
+  NoteVersion,
   PeriodReportResponse,
   Priority,
+  Retrospective,
+  RetrospectiveAction,
+  RetrospectiveFramework,
+  RiskItem,
+  RiskLevel,
+  RiskStatus,
   SearchEntityType,
   SearchResponse,
   StoredFile,
@@ -15,9 +33,12 @@ import type {
   TaskAttachment,
   TaskComment,
   TaskDetail,
+  TaskRetrospectiveBoard,
   TaskStatus,
   TaskSummary,
   TaskZipImportResult,
+  TrashedFile,
+  TrashedFileFolder,
   WorkItemComment,
   WorkItemDetail,
 } from "../types/api";
@@ -168,6 +189,9 @@ export const api = {
       body: JSON.stringify(payload),
     });
   },
+  getWorkItem(itemId: number): Promise<WorkItemDetail> {
+    return request<WorkItemDetail>(`/work-items/${itemId}`);
+  },
   updateWorkItem(
     itemId: number,
     payload: {
@@ -210,35 +234,55 @@ export const api = {
   },
 
   // Comments
-  createTaskComment(taskId: number, body: string): Promise<TaskComment> {
+  createTaskComment(
+    taskId: number,
+    body: string,
+    tags: CommentTag[] = [],
+  ): Promise<TaskComment> {
     return request<TaskComment>(`/tasks/${taskId}/comments`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ body }),
+      body: JSON.stringify({ body, tags }),
     });
   },
-  updateTaskComment(commentId: number, body: string): Promise<TaskComment> {
+  updateTaskComment(
+    commentId: number,
+    body: string,
+    tags?: CommentTag[],
+  ): Promise<TaskComment> {
+    const payload: { body: string; tags?: CommentTag[] } = { body };
+    if (tags !== undefined) payload.tags = tags;
     return request<TaskComment>(`/task-comments/${commentId}`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ body }),
+      body: JSON.stringify(payload),
     });
   },
   deleteTaskComment(commentId: number): Promise<void> {
     return request<void>(`/task-comments/${commentId}`, { method: "DELETE" });
   },
-  createWorkItemComment(itemId: number, body: string): Promise<WorkItemComment> {
+  createWorkItemComment(
+    itemId: number,
+    body: string,
+    tags: CommentTag[] = [],
+  ): Promise<WorkItemComment> {
     return request<WorkItemComment>(`/work-items/${itemId}/comments`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ body }),
+      body: JSON.stringify({ body, tags }),
     });
   },
-  updateWorkItemComment(commentId: number, body: string): Promise<WorkItemComment> {
+  updateWorkItemComment(
+    commentId: number,
+    body: string,
+    tags?: CommentTag[],
+  ): Promise<WorkItemComment> {
+    const payload: { body: string; tags?: CommentTag[] } = { body };
+    if (tags !== undefined) payload.tags = tags;
     return request<WorkItemComment>(`/work-item-comments/${commentId}`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ body }),
+      body: JSON.stringify(payload),
     });
   },
   deleteWorkItemComment(commentId: number): Promise<void> {
@@ -310,6 +354,39 @@ export const api = {
   unlinkTaskAttachment(attachmentId: number): Promise<void> {
     return request<void>(`/task-attachments/${attachmentId}`, { method: "DELETE" });
   },
+  listFileFolders(): Promise<FileFolder[]> {
+    return request<FileFolder[]>("/file-folders");
+  },
+  createFileFolder(payload: { name: string; parent_id?: number | null }): Promise<FileFolder> {
+    return request<FileFolder>("/file-folders", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+  },
+  updateFileFolder(
+    folderId: number,
+    payload: { name?: string; parent_id?: number | null },
+  ): Promise<FileFolder> {
+    return request<FileFolder>(`/file-folders/${folderId}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+  },
+  deleteFileFolder(folderId: number, force = false): Promise<void> {
+    const suffix = force ? "?force=true" : "";
+    return request<void>(`/file-folders/${folderId}${suffix}`, { method: "DELETE" });
+  },
+  listTrashedFileFolders(): Promise<TrashedFileFolder[]> {
+    return request<TrashedFileFolder[]>("/file-folders/trash");
+  },
+  restoreFileFolder(folderId: number): Promise<FileFolder> {
+    return request<FileFolder>(`/file-folders/${folderId}/restore`, { method: "POST" });
+  },
+  permanentlyDeleteFileFolder(folderId: number): Promise<void> {
+    return request<void>(`/file-folders/${folderId}/permanent`, { method: "DELETE" });
+  },
   listFiles(params?: { q?: string; content_type?: string; orphans_only?: boolean }): Promise<StoredFile[]> {
     const qs = new URLSearchParams();
     if (params?.q) qs.set("q", params.q);
@@ -321,7 +398,10 @@ export const api = {
   getFileDetail(fileId: number): Promise<StoredFileDetail> {
     return request<StoredFileDetail>(`/files/${fileId}`);
   },
-  updateFile(fileId: number, payload: { description: string }): Promise<StoredFileDetail> {
+  updateFile(
+    fileId: number,
+    payload: { description?: string; folder_id?: number | null },
+  ): Promise<StoredFileDetail> {
     return request<StoredFileDetail>(`/files/${fileId}`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
@@ -336,10 +416,27 @@ export const api = {
     const suffix = force ? "?force=true" : "";
     return request<void>(`/files/${fileId}${suffix}`, { method: "DELETE" });
   },
-  cleanupOrphanFiles(): Promise<{ deleted_count: number; freed_bytes: number }> {
-    return request<{ deleted_count: number; freed_bytes: number }>("/files/orphans", {
-      method: "DELETE",
-    });
+  listTrashedFiles(): Promise<TrashedFile[]> {
+    return request<TrashedFile[]>("/files/trash");
+  },
+  restoreFile(fileId: number): Promise<StoredFileDetail> {
+    return request<StoredFileDetail>(`/files/${fileId}/restore`, { method: "POST" });
+  },
+  permanentlyDeleteFile(fileId: number): Promise<void> {
+    return request<void>(`/files/${fileId}/permanent`, { method: "DELETE" });
+  },
+  purgeFileTrash(
+    fileIds: number[],
+    folderIds: number[] = [],
+  ): Promise<{ deleted_count: number; freed_bytes: number; deleted_folders?: number }> {
+    return request<{ deleted_count: number; freed_bytes: number; deleted_folders?: number }>(
+      "/files/trash/purge",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ file_ids: fileIds, folder_ids: folderIds }),
+      },
+    );
   },
 
   // Export & Import
@@ -417,6 +514,39 @@ export const api = {
   getNoteDownloadUrl(noteId: number): string {
     return `${API_BASE}/notes/${noteId}/download`;
   },
+  getNoteTrash(): Promise<NoteTrashResponse> {
+    return request<NoteTrashResponse>("/notes/trash");
+  },
+  restoreNote(noteId: number): Promise<NoteDetail> {
+    return request<NoteDetail>(`/notes/${noteId}/restore`, { method: "POST" });
+  },
+  restoreNoteFolder(folderId: number): Promise<NoteFolder> {
+    return request<NoteFolder>(`/note-folders/${folderId}/restore`, { method: "POST" });
+  },
+  permanentlyDeleteNote(noteId: number): Promise<void> {
+    return request<void>(`/notes/${noteId}/permanent`, { method: "DELETE" });
+  },
+  permanentlyDeleteNoteFolder(folderId: number): Promise<void> {
+    return request<void>(`/note-folders/${folderId}/permanent`, { method: "DELETE" });
+  },
+  purgeNoteTrash(payload: {
+    note_ids: number[];
+    folder_ids: number[];
+  }): Promise<NoteTrashPurgeResult> {
+    return request<NoteTrashPurgeResult>("/notes/trash/purge", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+  },
+  listNoteVersions(noteId: number): Promise<NoteVersion[]> {
+    return request<NoteVersion[]>(`/notes/${noteId}/versions`);
+  },
+  restoreNoteVersion(noteId: number, versionId: number): Promise<NoteDetail> {
+    return request<NoteDetail>(`/notes/${noteId}/versions/${versionId}/restore`, {
+      method: "POST",
+    });
+  },
 
   // Period Activity Reports
   getPeriodReport(params: {
@@ -469,5 +599,304 @@ export const api = {
     if (params?.limit !== undefined) qs.set("limit", String(params.limit));
     if (params?.offset !== undefined) qs.set("offset", String(params.offset));
     return request<SearchResponse>(`/search?${qs.toString()}`);
+  },
+
+  // Ledgers: Retrospectives (1 per task, KPTA)
+  listRetrospectives(params?: {
+    task_id?: number;
+    framework?: RetrospectiveFramework;
+    q?: string;
+  }): Promise<Retrospective[]> {
+    const qs = new URLSearchParams();
+    if (params?.task_id !== undefined) qs.set("task_id", String(params.task_id));
+    if (params?.framework) qs.set("framework", params.framework);
+    if (params?.q) qs.set("q", params.q);
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    return request<Retrospective[]>(`/ledgers/retrospectives${suffix}`);
+  },
+  createRetrospective(payload: {
+    title: string;
+    task_id?: number | null;
+    framework?: RetrospectiveFramework;
+    content?: string;
+    retrospective_date?: string | null;
+  }): Promise<Retrospective> {
+    return request<Retrospective>("/ledgers/retrospectives", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+  },
+  updateRetrospective(
+    retrospectiveId: number,
+    payload: {
+      title?: string;
+      task_id?: number | null;
+      framework?: RetrospectiveFramework;
+      content?: string;
+      retrospective_date?: string | null;
+    },
+  ): Promise<Retrospective> {
+    return request<Retrospective>(`/ledgers/retrospectives/${retrospectiveId}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+  },
+  deleteRetrospective(retrospectiveId: number): Promise<void> {
+    return request<void>(`/ledgers/retrospectives/${retrospectiveId}`, {
+      method: "DELETE",
+    });
+  },
+  getTaskRetrospectiveBoard(taskId: number): Promise<TaskRetrospectiveBoard> {
+    return request<TaskRetrospectiveBoard>(`/ledgers/tasks/${taskId}/retrospective`);
+  },
+  ensureTaskRetrospectiveBoard(taskId: number): Promise<TaskRetrospectiveBoard> {
+    return request<TaskRetrospectiveBoard>(`/ledgers/tasks/${taskId}/retrospective`, {
+      method: "POST",
+    });
+  },
+  toggleRetrospectiveCommentCheck(
+    retrospectiveId: number,
+    payload: { comment_type: CommentSourceType; comment_id: number; checked: boolean },
+  ): Promise<{
+    retrospective_id: number;
+    comment_type: CommentSourceType;
+    comment_id: number;
+    checked: boolean;
+  }> {
+    return request(`/ledgers/retrospectives/${retrospectiveId}/comment-checks`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+  },
+
+  // Ledgers: Retrospective Actions & Candidates
+  createRetrospectiveAction(
+    retrospectiveId: number,
+    payload: { title: string; description?: string; targets: ActionTarget[] },
+  ): Promise<RetrospectiveAction> {
+    return request<RetrospectiveAction>(`/ledgers/retrospectives/${retrospectiveId}/actions`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+  },
+  updateRetrospectiveAction(
+    actionId: number,
+    payload: { title?: string; description?: string; targets?: ActionTarget[] },
+  ): Promise<RetrospectiveAction> {
+    return request<RetrospectiveAction>(`/ledgers/retrospective-actions/${actionId}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+  },
+  updateRetrospectiveActionFlags(
+    actionId: number,
+    payload: {
+      lesson_registered?: boolean;
+      risk_registered?: boolean;
+      checklist_registered?: boolean;
+      note_reflected?: boolean;
+      is_completed?: boolean;
+    },
+  ): Promise<RetrospectiveAction> {
+    return request<RetrospectiveAction>(`/ledgers/retrospective-actions/${actionId}/flags`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+  },
+  deleteRetrospectiveAction(actionId: number): Promise<void> {
+    return request<void>(`/ledgers/retrospective-actions/${actionId}`, {
+      method: "DELETE",
+    });
+  },
+  listActionCandidates(params: {
+    target: ActionTarget;
+    include_completed?: boolean;
+  }): Promise<RetrospectiveAction[]> {
+    const qs = new URLSearchParams({ target: params.target });
+    if (params.include_completed) qs.set("include_completed", "true");
+    return request<RetrospectiveAction[]>(`/ledgers/action-candidates?${qs.toString()}`);
+  },
+
+  // Ledgers: Lessons Learned
+  listLessons(params?: {
+    task_id?: number;
+    retrospective_id?: number;
+    lesson_type?: LessonType;
+    category?: LessonCategory;
+    q?: string;
+  }): Promise<LessonLearned[]> {
+    const qs = new URLSearchParams();
+    if (params?.task_id !== undefined) qs.set("task_id", String(params.task_id));
+    if (params?.retrospective_id !== undefined) {
+      qs.set("retrospective_id", String(params.retrospective_id));
+    }
+    if (params?.lesson_type) qs.set("lesson_type", params.lesson_type);
+    if (params?.category) qs.set("category", params.category);
+    if (params?.q) qs.set("q", params.q);
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    return request<LessonLearned[]>(`/ledgers/lessons${suffix}`);
+  },
+  createLesson(payload: {
+    title: string;
+    task_id?: number | null;
+    retrospective_id?: number | null;
+    source_action_id?: number | null;
+    category?: LessonCategory;
+    lesson_type?: LessonType;
+    situation?: string;
+    root_cause?: string;
+    countermeasure?: string;
+  }): Promise<LessonLearned> {
+    return request<LessonLearned>("/ledgers/lessons", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+  },
+  updateLesson(
+    lessonId: number,
+    payload: {
+      title?: string;
+      task_id?: number | null;
+      retrospective_id?: number | null;
+      category?: LessonCategory;
+      lesson_type?: LessonType;
+      situation?: string;
+      root_cause?: string;
+      countermeasure?: string;
+    },
+  ): Promise<LessonLearned> {
+    return request<LessonLearned>(`/ledgers/lessons/${lessonId}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+  },
+  deleteLesson(lessonId: number): Promise<void> {
+    return request<void>(`/ledgers/lessons/${lessonId}`, {
+      method: "DELETE",
+    });
+  },
+
+  // Ledgers: Risks
+  listRisks(params?: {
+    task_id?: number;
+    status?: RiskStatus;
+    probability?: RiskLevel;
+    impact?: RiskLevel;
+    q?: string;
+  }): Promise<RiskItem[]> {
+    const qs = new URLSearchParams();
+    if (params?.task_id !== undefined) qs.set("task_id", String(params.task_id));
+    if (params?.status) qs.set("status", params.status);
+    if (params?.probability) qs.set("probability", params.probability);
+    if (params?.impact) qs.set("impact", params.impact);
+    if (params?.q) qs.set("q", params.q);
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    return request<RiskItem[]>(`/ledgers/risks${suffix}`);
+  },
+  createRisk(payload: {
+    title: string;
+    task_id?: number | null;
+    source_action_id?: number | null;
+    description?: string;
+    probability?: RiskLevel;
+    impact?: RiskLevel;
+    status?: RiskStatus;
+    mitigation_plan?: string;
+    contingency_plan?: string;
+    due_date?: string | null;
+  }): Promise<RiskItem> {
+    return request<RiskItem>("/ledgers/risks", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+  },
+  updateRisk(
+    riskId: number,
+    payload: {
+      title?: string;
+      task_id?: number | null;
+      description?: string;
+      probability?: RiskLevel;
+      impact?: RiskLevel;
+      status?: RiskStatus;
+      mitigation_plan?: string;
+      contingency_plan?: string;
+      due_date?: string | null;
+    },
+  ): Promise<RiskItem> {
+    return request<RiskItem>(`/ledgers/risks/${riskId}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+  },
+  deleteRisk(riskId: number): Promise<void> {
+    return request<void>(`/ledgers/risks/${riskId}`, {
+      method: "DELETE",
+    });
+  },
+
+  // Ledgers: Checklists (Phase-based)
+  listChecklistItems(params?: {
+    phase?: ChecklistPhase;
+    task_id?: number;
+    retrospective_id?: number;
+    q?: string;
+  }): Promise<ChecklistItem[]> {
+    const qs = new URLSearchParams();
+    if (params?.phase) qs.set("phase", params.phase);
+    if (params?.task_id !== undefined) qs.set("task_id", String(params.task_id));
+    if (params?.retrospective_id !== undefined) {
+      qs.set("retrospective_id", String(params.retrospective_id));
+    }
+    if (params?.q) qs.set("q", params.q);
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    return request<ChecklistItem[]>(`/ledgers/checklists${suffix}`);
+  },
+  createChecklistItem(payload: {
+    phase: ChecklistPhase;
+    title: string;
+    description?: string;
+    task_id?: number | null;
+    retrospective_id?: number | null;
+    source_action_id?: number | null;
+    sort_order?: number;
+  }): Promise<ChecklistItem> {
+    return request<ChecklistItem>("/ledgers/checklists", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+  },
+  updateChecklistItem(
+    itemId: number,
+    payload: {
+      phase?: ChecklistPhase;
+      title?: string;
+      description?: string;
+      task_id?: number | null;
+      retrospective_id?: number | null;
+      sort_order?: number;
+    },
+  ): Promise<ChecklistItem> {
+    return request<ChecklistItem>(`/ledgers/checklists/${itemId}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+  },
+  deleteChecklistItem(itemId: number): Promise<void> {
+    return request<void>(`/ledgers/checklists/${itemId}`, {
+      method: "DELETE",
+    });
   },
 };

@@ -52,6 +52,26 @@ export const SEARCH_ENTITY_META: readonly SearchEntityMeta[] = [
     label: "ノート",
     badgeClass: "border-purple-200 bg-purple-50 text-purple-700",
   },
+  {
+    type: "retrospective",
+    label: "振り返り",
+    badgeClass: "border-cyan-200 bg-cyan-50 text-cyan-700",
+  },
+  {
+    type: "lesson",
+    label: "教訓台帳",
+    badgeClass: "border-lime-200 bg-lime-50 text-lime-800",
+  },
+  {
+    type: "risk",
+    label: "リスク管理",
+    badgeClass: "border-rose-200 bg-rose-50 text-rose-700",
+  },
+  {
+    type: "checklist",
+    label: "チェックリスト",
+    badgeClass: "border-violet-200 bg-violet-50 text-violet-700",
+  },
 ];
 
 const ENTITY_META_MAP: Record<SearchEntityType, SearchEntityMeta> = Object.fromEntries(

@@ -646,11 +646,18 @@ flowchart TD
 | `POST` | `/api/v1/tasks/{task_id}/attachments/link` | 既存 `stored_files.id` を指定してタスクへリンク追加 |
 | `PATCH` | `/api/v1/task-attachments/{attachment_id}` | タスク添付リンクの「簡単な説明」「表示ファイル名」を修正 |
 | `DELETE` | `/api/v1/task-attachments/{attachment_id}` | タスクからの添付リンク解除（物理ファイルは維持） |
-| `GET` | `/api/v1/files` | 全アップロードファイル一覧取得（参照数・検索・未参照フィルタ対応） |
+| `GET` | `/api/v1/file-folders` | ファイル管理フォルダ一覧取得 |
+| `POST` | `/api/v1/file-folders` | ファイル管理フォルダ作成 |
+| `PATCH` | `/api/v1/file-folders/{folder_id}` | ファイル管理フォルダ名・親フォルダ更新（循環参照は `400`） |
+| `DELETE` | `/api/v1/file-folders/{folder_id}` | ファイル管理フォルダをゴミ箱へ移動（配下に参照中ファイルがある場合は `409`、`?force=true` でリンク解除して移動） |
+| `GET` | `/api/v1/file-folders/trash` | ゴミ箱ファイルフォルダ一覧取得 |
+| `POST` | `/api/v1/file-folders/{folder_id}/restore` | ゴミ箱からファイル管理フォルダを復元 |
+| `DELETE` | `/api/v1/file-folders/{folder_id}/permanent` | ゴミ箱のファイル管理フォルダを永続削除 |
+| `GET` | `/api/v1/files` | 全アップロードファイル一覧取得（`folder_id`・参照数・検索・未参照フィルタ対応） |
 | `GET` | `/api/v1/files/{file_id}` | ファイル詳細および参照元タスク・作業項目一覧の取得 |
+| `PATCH` | `/api/v1/files/{file_id}` | ファイルの説明・所属フォルダ（`folder_id`）更新 |
 | `GET` | `/api/v1/files/{file_id}/download` | ファイルダウンロード（`Content-Disposition: attachment`） |
-| `DELETE` | `/api/v1/files/{file_id}` | 物理ファイル削除（参照ありの場合は `409 Conflict`、`?force=true` のみリンク含め削除） |
-| `DELETE` | `/api/v1/files/orphans` | 未参照ファイル（参照数 0）の一括削除 |
+| `DELETE` | `/api/v1/files/{file_id}` | ファイルをゴミ箱へ移動（参照ありの場合は `409 Conflict`、`?force=true` のみリンク含め移動） |
 
 ### 10.5 インポート・エクスポート（`api/transfer.py`）
 | Method | Endpoint | 概要 |
@@ -759,3 +766,68 @@ FastAPI の例外ハンドラで一貫した JSON 形式を返す：
 ### 12.4 Python 依存管理方針
 - 実行用依存は `src/backend/requirements.txt`、テスト・Lint 用依存は `src/backend/requirements-dev.txt`（`-r requirements.txt` を含む）で管理し、editable install（`pip install -e`）なしでローカル開発・Docker ビルド双方から `pip install -r` で統一インストールできるようにしている。
 - `src/backend/pyproject.toml` は `pytest`（`pythonpath = ["."]`）および `ruff` の設定ファイルとして維持する。
+
+---
+
+## 13. 管理台帳モジュール設計（コメントタグ・タスク別 KPTA 振り返り・教訓・リスク・チェックリスト）
+
+- **データモデル（`app/models/comment.py`, `app/models/ledger.py`, マイグレーション `0010_add_ledgers`, `0011_kpta_tags_checklists`, `0012_add_action_completed`）**:
+  - `task_comments.tags` / `work_item_comments.tags`: JSON 配列テキスト（デフォルト `'[]'`、`keep` / `problem` / `try` / `knowledge` の複数選択）。
+  - `retrospectives`: `UNIQUE(task_id)` により 1 タスクにつき 1 振り返りを保証（`retrospective_templates` と `template_id` は `0011` で廃止）。
+  - `retrospective_comment_checks`: 振り返りごとのコメント処理済みチェック（`retrospective_id`, `comment_type`, `comment_id` のユニーク制約）。子孫タスクのチェック状態を親タスクの振り返りボードに反映する。
+  - `retrospective_actions`: 振り返りの Action 項目（`title`, `description`, `targets`（`lesson` / `risk` / `checklist` / `knowledge` 複数選択）、各登録済み／反映済みフラグ `lesson_registered` / `risk_registered` / `checklist_registered` / `note_reflected`、処理済みフラグ `is_completed`、および参照先 ID `lesson_id` / `risk_id` / `checklist_item_id`）。
+  - `lessons_learned`: 教訓台帳テーブル。
+  - `risks`: リスク管理台帳テーブル。
+  - `checklist_items`: 8 フェーズ（`requirements`, `basic_design`, `detailed_design`, `implementation_original`, `implementation_ai`, `automated_test`, `manual_test`, `integration_acceptance_test`）別のチェックリスト台帳テーブル。
+- **API（`app/api/ledgers.py`, `app/services/ledger_service.py`）**:
+  - `/api/v1/ledgers/tasks/{task_id}/retrospective`（`GET`: ボード取得、`POST`: 未作成時は初期作成して取得。全子孫タスク＋配下作業項目のタグ付きコメントを集約し、自タスクおよび子孫タスクの処理済みチェック状態を返却）
+  - `/api/v1/ledgers/retrospectives/{retrospective_id}/comment-checks`（`PUT`: コメント処理済みチェック ON/OFF）
+  - `/api/v1/ledgers/retrospectives/{retrospective_id}/actions`・`/api/v1/ledgers/retrospective-actions/{action_id}`・`/flags`（Action CRUD・フラグ手動更新）
+  - `/api/v1/ledgers/action-candidates?target=lesson|risk|checklist|knowledge&include_completed=false`（各台帳・ノート向け登録項目候補一覧）
+  - `/api/v1/ledgers/lessons`・`/risks`・`/checklists`（各台帳 CRUD、`source_action_id` 指定時に元 Action の登録済みフラグを自動設定）
+- **フロントエンド（`components/CommentTagSelector.tsx`, `components/RetrospectiveKanbanTab.tsx`, `components/ActionCandidatesPanel.tsx`, `pages/LedgersPage.tsx`, `pages/NotesPage.tsx`, `pages/TaskDetailPage.tsx`, `components/WorkItemModal.tsx`）**:
+  - タスク詳細・作業項目モーダルのコメント作成／編集に複数タグ選択 UI とバッジ表示を提供。
+  - `/ledgers?tab=retrospectives|lessons|risks|checklists` で 4 タブ構成を提供。振り返りタブは横幅確保と編集性向上のため、ボード内を 3 タブ（「KPT（Keep / Problem / Try の 3 カラム）」「Knowledge」「Action」）で切り替える構成とし、各タブに未処理／総件数バッジを表示する。各カードに処理済みチェックボックスを備え、デフォルトで未処理項目を表示しつつ種別（カラム）ごとに未処理／処理済みを独立して切り替えられる（自タスク・子タスク処理済みコメントも背景色とバッジで識別可能）。また Keep / Problem / Try / Knowledge の各カードから分類（複数可）を選んで「そのままコピー」または「編集してコピー」（自動で Action タブへ切替）で Action へ直接転記できる。
+  - 教訓・リスク管理・チェックリスト各タブ上部に `ActionCandidatesPanel` を配置し、候補からの登録および通常の新規登録の両方を提供。
+  - ノート画面（`/notes`）上部に未反映の Knowledge Action 候補一覧を表示し、手動でノートへ反映後に「反映済みにする」ボタンで非表示化する。
+- **横断連携**:
+  - `search_service.py` に `checklist` を追加し、`retrospective` の検索対象に Action 本文を含める。
+  - `transfer_service.py` の `SUPPORTED_FORMAT_VERSION` を `"2.2"` に更新し、コメントタグ・コメントチェック・Action（`is_completed` 含む）・チェックリスト、およびゴミ箱の `deleted_at`（`note_folders` / `notes` / `stored_files`）を含む全データのエクスポート／インポートおよび旧 `"1.0"`〜`"2.1"` バックアップの後方互換インポートを維持する。
+
+## 14. ノート・ファイル管理 ゴミ箱機能設計
+
+- **データモデル（マイグレーション `0013_add_trash_deleted_at`）**:
+  - `note_folders.deleted_at`, `notes.deleted_at`, `stored_files.deleted_at`（`DateTime(timezone=True)`, `nullable=True`, 各インデックス付与）を追加。
+- **サービス・自動パージ（`note_service.py`, `file_service.py`）**:
+  - 保持期間定数 `TRASH_RETENTION_DAYS = 90`。通常一覧／ゴミ箱一覧の取得時に `deleted_at <= now - 90日` のレコードを自動永続削除（ファイルはストレージ上の物理ファイルも削除）する。
+  - ノートフォルダの通常削除時は配下の子孫フォルダ・ノートへ同一タイムスタンプで `deleted_at` を付与。子ノートの単独復元時に親フォルダがゴミ箱内であれば `folder_id = None` へ昇格して復元する。
+  - ファイル管理でゴミ箱内のファイルと同一 SHA-256 ハッシュが再アップロードされた場合は、`deleted_at = None` に戻して自動復元・重複排除リンクする。
+  - `search_service.py` は `deleted_at IS NULL` のノートおよびファイルのみを検索対象とする。
+- **API（`app/api/notes.py`, `app/api/files.py`）**:
+  - ノート: `GET /api/v1/notes/trash`, `POST /api/v1/notes/{id}/restore`, `POST /api/v1/note-folders/{id}/restore`, `DELETE /api/v1/notes/{id}/permanent`, `DELETE /api/v1/note-folders/{id}/permanent`, `POST /api/v1/notes/trash/purge`
+  - ファイル: `GET /api/v1/files/trash`, `POST /api/v1/files/{id}/restore`, `DELETE /api/v1/files/{id}/permanent`, `POST /api/v1/files/trash/purge`
+- **フロントエンド（`pages/NotesPage.tsx`, `pages/FilesPage.tsx`, `utils/trash.ts`）**:
+  - 各画面に「一覧 / ゴミ箱（件数バッジ）」タブを配置し、90 日自動削除の案内、削除日時・残り日数表示、個別復元・個別完全削除、および複数選択による一括完全削除 UI を提供。
+
+## 15. ノート バージョン管理・差分表示設計
+
+- **データモデル（マイグレーション `0014_add_note_versions`）**:
+  - `note_versions` テーブル（`id`, `note_id` FK `ON DELETE CASCADE`, `version_number`（`UNIQUE(note_id, version_number)`）, `title`, `content`, `created_at`）。
+- **サービス・API（`note_service.py`, `app/api/notes.py`）**:
+  - `update_note` で `title` または `content` に差分がある場合、更新前のスナップショットを次の連番で `note_versions` に保存。
+  - `GET /api/v1/notes/{note_id}/versions`（降順の履歴一覧）、`POST /api/v1/notes/{note_id}/versions/{version_id}/restore`（復元前の現在内容を自動スナップショットしてから指定版へ復元）。`NoteDetail` に `version_count` を含める。
+  - `transfer_service.py` の `SUPPORTED_FORMAT_VERSION` を `"2.3"` に更新し、`note_versions` のエクスポート／インポートおよび旧 `"1.0"`〜`"2.2"` との後方互換を維持。
+- **フロントエンド（`utils/diff.ts`, `components/NoteVersionHistoryModal.tsx`, `pages/NotesPage.tsx`）**:
+  - `computeLineDiff`（LCS ベースの行単位差分計算）で「最新版との差分」「直前の版との差分」を行番号・`+`/`-` ハイライト・増減行数付きで表示し、ワンクリック（確認付き）で復元できるモーダルを提供。
+
+## 16. ファイル管理 フォルダ階層化・ドラッグ＆ドロップ移動設計
+
+- **データモデル（マイグレーション `0015_add_file_folders`）**:
+  - `file_folders` テーブル（`id`, `parent_id` FK `ON DELETE SET NULL`, `name`, `deleted_at`, `created_at`, `updated_at`）を追加し、`stored_files.folder_id`（FK `file_folders.id` `ON DELETE SET NULL`）とインデックスを追加。
+- **サービス・API（`file_service.py`, `app/api/files.py`）**:
+  - `file-folders` CRUD・ゴミ箱（ソフトデリート／復元／永続削除）・循環参照防止チェック、`PATCH /api/v1/files/{file_id}` による `folder_id` 移動、および `/files/trash/purge` の `folder_ids` 対応を追加。
+  - `DELETE /api/v1/files/orphans`（未使用ファイル一括ゴミ箱移動）を廃止し、`GET /api/v1/files?orphans_only=true` の未参照フィルタのみを維持。
+  - `transfer_service.py` の `SUPPORTED_FORMAT_VERSION` を `"2.4"` に更新し、`file_folders` および `stored_files.folder_id` のエクスポート／インポートと旧 `"1.0"`〜`"2.3"` との後方互換を維持。
+- **フロントエンド（`utils/fileTree.ts`, `pages/FilesPage.tsx`）**:
+  - 左ペインにフォルダ階層ツリー（「すべてのファイル」「ルート（未分類）」・再帰ツリー・ゴミ箱ドロップゾーン）を配置し、右ペインのファイル／サブフォルダ行と合わせてドラッグ＆ドロップによるフォルダ移動・ルート移動・ゴミ箱投入（`ゴミ箱` タブおよびサイドバーのドロップゾーン両対応）を実装。
+  - アクセシビリティ代替手段として、ファイル詳細モーダルの「所属フォルダ」セレクトおよびフォルダ編集モーダルの「親フォルダ」セレクトを提供。

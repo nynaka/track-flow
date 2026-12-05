@@ -5,6 +5,7 @@ from sqlalchemy.orm import Session, selectinload
 
 from app.models.comment import TaskComment, WorkItemComment
 from app.models.file import StoredFile, TaskAttachment, WorkItemAttachment
+from app.models.ledger import ChecklistItem, LessonLearned, Retrospective, Risk
 from app.models.note import Note
 from app.models.task import ArchiveState, Task
 from app.models.work_item import WorkItem
@@ -210,7 +211,9 @@ def search_texts(
 
     if SearchEntityType.STORED_FILE in selected_types:
         stored_files = db.scalars(
-            select(StoredFile).options(
+            select(StoredFile)
+            .where(StoredFile.deleted_at.is_(None))
+            .options(
                 selectinload(StoredFile.task_attachments),
                 selectinload(StoredFile.attachments),
             )
@@ -238,7 +241,7 @@ def search_texts(
                 )
 
     if SearchEntityType.NOTE in selected_types:
-        notes = db.scalars(select(Note)).all()
+        notes = db.scalars(select(Note).where(Note.deleted_at.is_(None))).all()
         for note in notes:
             if _matches_tokens(tokens, note.title, note.content):
                 results.append(
@@ -251,6 +254,99 @@ def search_texts(
                         link=f"/notes?noteId={note.id}",
                         note_id=note.id,
                         note_title=note.title,
+                    )
+                )
+
+    if SearchEntityType.RETROSPECTIVE in selected_types:
+        retrospectives = db.scalars(
+            select(Retrospective).options(
+                selectinload(Retrospective.task),
+                selectinload(Retrospective.actions),
+            )
+        ).all()
+        for retro in retrospectives:
+            action_texts = [f"{a.title}\n{a.description}" for a in retro.actions]
+            combined = "\n".join(p for p in [retro.content, *action_texts] if p)
+            if _matches_tokens(tokens, retro.title, retro.content, *action_texts):
+                results.append(
+                    SearchResultItem(
+                        entity_type=SearchEntityType.RETROSPECTIVE,
+                        entity_id=retro.id,
+                        title=retro.title,
+                        text=combined,
+                        timestamp=_normalize_utc(retro.updated_at),
+                        link=(
+                            f"/ledgers?tab=retrospectives&taskId={retro.task_id}"
+                            if retro.task_id is not None
+                            else f"/ledgers?tab=retrospectives&id={retro.id}"
+                        ),
+                        task_id=retro.task_id,
+                        task_title=retro.task.title if retro.task else None,
+                    )
+                )
+
+    if SearchEntityType.LESSON in selected_types:
+        lessons = db.scalars(
+            select(LessonLearned).options(selectinload(LessonLearned.task))
+        ).all()
+        for lesson in lessons:
+            combined = "\n".join(
+                p for p in (lesson.situation, lesson.root_cause, lesson.countermeasure) if p
+            )
+            if _matches_tokens(
+                tokens, lesson.title, lesson.situation, lesson.root_cause, lesson.countermeasure
+            ):
+                results.append(
+                    SearchResultItem(
+                        entity_type=SearchEntityType.LESSON,
+                        entity_id=lesson.id,
+                        title=lesson.title,
+                        text=combined,
+                        timestamp=_normalize_utc(lesson.updated_at),
+                        link=f"/ledgers?tab=lessons&id={lesson.id}",
+                        task_id=lesson.task_id,
+                        task_title=lesson.task.title if lesson.task else None,
+                    )
+                )
+
+    if SearchEntityType.RISK in selected_types:
+        risks = db.scalars(select(Risk).options(selectinload(Risk.task))).all()
+        for risk in risks:
+            combined = "\n".join(
+                p for p in (risk.description, risk.mitigation_plan, risk.contingency_plan) if p
+            )
+            if _matches_tokens(
+                tokens, risk.title, risk.description, risk.mitigation_plan, risk.contingency_plan
+            ):
+                results.append(
+                    SearchResultItem(
+                        entity_type=SearchEntityType.RISK,
+                        entity_id=risk.id,
+                        title=risk.title,
+                        text=combined,
+                        timestamp=_normalize_utc(risk.updated_at),
+                        link=f"/ledgers?tab=risks&id={risk.id}",
+                        task_id=risk.task_id,
+                        task_title=risk.task.title if risk.task else None,
+                    )
+                )
+
+    if SearchEntityType.CHECKLIST in selected_types:
+        checklists = db.scalars(
+            select(ChecklistItem).options(selectinload(ChecklistItem.task))
+        ).all()
+        for ci in checklists:
+            if _matches_tokens(tokens, ci.title, ci.description):
+                results.append(
+                    SearchResultItem(
+                        entity_type=SearchEntityType.CHECKLIST,
+                        entity_id=ci.id,
+                        title=ci.title,
+                        text=ci.description,
+                        timestamp=_normalize_utc(ci.updated_at),
+                        link=f"/ledgers?tab=checklists&id={ci.id}",
+                        task_id=ci.task_id,
+                        task_title=ci.task.title if ci.task else None,
                     )
                 )
 

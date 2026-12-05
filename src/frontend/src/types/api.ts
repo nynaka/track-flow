@@ -29,10 +29,13 @@ export interface TaskAncestor {
   status: TaskStatus;
 }
 
+export type CommentTag = "keep" | "problem" | "try" | "knowledge";
+
 export interface TaskComment {
   id: number;
   task_id: number;
   body: string;
+  tags?: CommentTag[];
   created_at: string;
   updated_at: string;
 }
@@ -41,6 +44,7 @@ export interface WorkItemComment {
   id: number;
   work_item_id: number;
   body: string;
+  tags?: CommentTag[];
   created_at: string;
   updated_at: string;
 }
@@ -122,8 +126,33 @@ export interface FileReference {
   description: string;
 }
 
+export interface FileFolder {
+  id: number;
+  parent_id: number | null;
+  name: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface FileFolderAncestor {
+  id: number;
+  name: string;
+}
+
+export interface TrashedFileFolder {
+  id: number;
+  parent_id: number | null;
+  name: string;
+  folder_path: string;
+  deleted_at: string;
+  expires_at: string;
+  created_at: string;
+  updated_at: string;
+}
+
 export interface StoredFile {
   id: number;
+  folder_id: number | null;
   sha256_hash: string;
   original_filename: string;
   description: string;
@@ -134,6 +163,7 @@ export interface StoredFile {
 }
 
 export interface StoredFileDetail extends StoredFile {
+  ancestors?: FileFolderAncestor[];
   references: FileReference[];
 }
 
@@ -142,11 +172,16 @@ export interface ExportCounts {
   work_items: number;
   task_comments: number;
   work_item_comments: number;
+  file_folders?: number;
   stored_files: number;
   work_item_attachments: number;
   task_attachments?: number;
   note_folders?: number;
   notes?: number;
+  retrospective_templates?: number;
+  retrospectives?: number;
+  lessons_learned?: number;
+  risks?: number;
 }
 
 export interface NoteFolder {
@@ -176,13 +211,71 @@ export interface NoteDetail {
   title: string;
   content: string;
   ancestors: NoteFolderAncestor[];
+  version_count?: number;
   created_at: string;
   updated_at: string;
+}
+
+export interface NoteVersion {
+  id: number;
+  note_id: number;
+  version_number: number;
+  title: string;
+  content: string;
+  created_at: string;
 }
 
 export interface NoteTreeResponse {
   folders: NoteFolder[];
   notes: NoteSummary[];
+}
+
+export interface TrashedNoteFolder {
+  id: number;
+  parent_id: number | null;
+  name: string;
+  folder_path: string;
+  deleted_at: string;
+  expires_at: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface TrashedNote {
+  id: number;
+  folder_id: number | null;
+  folder_path: string;
+  title: string;
+  content_preview: string;
+  deleted_at: string;
+  expires_at: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface NoteTrashResponse {
+  retention_days: number;
+  folders: TrashedNoteFolder[];
+  notes: TrashedNote[];
+}
+
+export interface NoteTrashPurgeResult {
+  deleted_notes: number;
+  deleted_folders: number;
+}
+
+export interface TrashedFile {
+  id: number;
+  folder_id?: number | null;
+  folder_path?: string;
+  sha256_hash: string;
+  original_filename: string;
+  description: string;
+  content_type: string;
+  file_size: number;
+  created_at: string;
+  deleted_at: string;
+  expires_at: string;
 }
 
 export interface ImportValidationResult {
@@ -260,7 +353,11 @@ export type SearchEntityType =
   | "task_attachment"
   | "work_item_attachment"
   | "stored_file"
-  | "note";
+  | "note"
+  | "retrospective"
+  | "lesson"
+  | "risk"
+  | "checklist";
 
 export interface SearchResultItem {
   entity_type: SearchEntityType;
@@ -295,4 +392,137 @@ export interface TaskZipImportResult {
   imported_attachments: number;
   reused_files: number;
   warnings: string[];
+}
+
+export type RetrospectiveFramework = "kpt" | "kpta" | "other";
+export type ActionTarget = "lesson" | "risk" | "checklist" | "knowledge";
+export type CommentSourceType = "task_comment" | "work_item_comment";
+export type ChecklistPhase =
+  | "requirements"
+  | "basic_design"
+  | "detailed_design"
+  | "implementation_original"
+  | "implementation_ai"
+  | "automated_test"
+  | "manual_test"
+  | "integration_acceptance_test";
+export type LessonType = "failure" | "success" | "improvement";
+export type LessonCategory =
+  | "process"
+  | "technical"
+  | "communication"
+  | "estimation"
+  | "quality"
+  | "general";
+export type RiskLevel = "low" | "medium" | "high";
+export type RiskStatus = "open" | "mitigating" | "occurred" | "closed";
+
+export interface Retrospective {
+  id: number;
+  task_id: number | null;
+  task_title: string | null;
+  title: string;
+  framework: RetrospectiveFramework;
+  content: string;
+  retrospective_date: string | null;
+  actions_count: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface CheckedRetrospectiveRef {
+  retrospective_id: number;
+  task_id: number | null;
+  task_title: string | null;
+}
+
+export interface KptCommentItem {
+  comment_type: CommentSourceType;
+  comment_id: number;
+  task_id: number;
+  task_title: string;
+  is_descendant: boolean;
+  work_item_id: number | null;
+  work_item_title: string | null;
+  body: string;
+  tags: CommentTag[];
+  created_at: string;
+  updated_at: string;
+  checked_in_current: boolean;
+  checked_in_descendants: CheckedRetrospectiveRef[];
+}
+
+export interface RetrospectiveAction {
+  id: number;
+  retrospective_id: number;
+  retrospective_title: string;
+  task_id: number | null;
+  task_title: string | null;
+  title: string;
+  description: string;
+  targets: ActionTarget[];
+  lesson_registered: boolean;
+  risk_registered: boolean;
+  checklist_registered: boolean;
+  note_reflected: boolean;
+  is_completed?: boolean;
+  lesson_id: number | null;
+  risk_id: number | null;
+  checklist_item_id: number | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface TaskRetrospectiveBoard {
+  task_id: number;
+  task_title: string;
+  retrospective: Retrospective | null;
+  kpt_comments: KptCommentItem[];
+  actions: RetrospectiveAction[];
+}
+
+export interface ChecklistItem {
+  id: number;
+  phase: ChecklistPhase;
+  title: string;
+  description: string;
+  task_id: number | null;
+  task_title: string | null;
+  retrospective_id: number | null;
+  retrospective_title: string | null;
+  sort_order: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface LessonLearned {
+  id: number;
+  task_id: number | null;
+  task_title: string | null;
+  retrospective_id: number | null;
+  retrospective_title: string | null;
+  title: string;
+  category: LessonCategory;
+  lesson_type: LessonType;
+  situation: string;
+  root_cause: string;
+  countermeasure: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface RiskItem {
+  id: number;
+  task_id: number | null;
+  task_title: string | null;
+  title: string;
+  description: string;
+  probability: RiskLevel;
+  impact: RiskLevel;
+  status: RiskStatus;
+  mitigation_plan: string;
+  contingency_plan: string;
+  due_date: string | null;
+  created_at: string;
+  updated_at: string;
 }

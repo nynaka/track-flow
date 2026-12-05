@@ -2,6 +2,7 @@ import hashlib
 import os
 import shutil
 import tempfile
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from fastapi import UploadFile
@@ -11,22 +12,173 @@ from sqlalchemy.orm import Session, selectinload
 
 from app.core.config import Settings
 from app.core.exceptions import AppError
-from app.models.file import StoredFile, TaskAttachment, WorkItemAttachment
-from app.models.task import Task
+from app.models.file import FileFolder, StoredFile, TaskAttachment, WorkItemAttachment
+from app.models.task import Task, utcnow
 from app.models.work_item import WorkItem
 from app.schemas.file import (
     AttachmentLinkRequest,
     AttachmentRead,
     AttachmentUpdate,
+    FileFolderAncestor,
+    FileFolderCreate,
+    FileFolderRead,
+    FileFolderUpdate,
     FileReferenceRead,
+    FileTrashPurgeRequest,
     OrphanCleanupResult,
     StoredFileDetail,
     StoredFileRead,
     StoredFileUpdate,
     TaskAttachmentRead,
+    TrashedFileFolderRead,
+    TrashedFileRead,
 )
 
 CHUNK_SIZE = 1024 * 1024  # 1MB
+TRASH_RETENTION_DAYS = 90
+
+
+def _ensure_utc(dt: datetime) -> datetime:
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=UTC)
+    return dt.astimezone(UTC)
+
+
+def _collect_descendant_file_folder_ids(db: Session, root_folder_id: int) -> list[int]:
+    all_folders = db.scalars(select(FileFolder)).all()
+    children_map: dict[int | None, list[int]] = {}
+    for f in all_folders:
+        children_map.setdefault(f.parent_id, []).append(f.id)
+
+    result: list[int] = []
+    stack = [root_folder_id]
+    visited: set[int] = set()
+    while stack:
+        curr = stack.pop()
+        if curr in visited:
+            continue
+        visited.add(curr)
+        result.append(curr)
+        for child_id in children_map.get(curr, []):
+            stack.append(child_id)
+    return result
+
+
+def _validate_file_folder_parent(
+    db: Session, folder_id: int | None, new_parent_id: int | None
+) -> None:
+    if new_parent_id is None:
+        return
+    if folder_id is not None and new_parent_id == folder_id:
+        raise AppError(
+            status_code=400,
+            code="CIRCULAR_REFERENCE",
+            message="自分自身を親フォルダに設定することはできません。",
+            details={"folder_id": folder_id, "parent_id": new_parent_id},
+        )
+    parent = db.get(FileFolder, new_parent_id)
+    if parent is None or parent.deleted_at is not None:
+        raise AppError(
+            status_code=404,
+            code="FILE_FOLDER_NOT_FOUND",
+            message="指定された親フォルダが見つかりません。",
+            details={"parent_id": new_parent_id},
+        )
+    if folder_id is not None:
+        visited: set[int] = set()
+        curr_id: int | None = parent.parent_id
+        while curr_id is not None:
+            if curr_id == folder_id:
+                raise AppError(
+                    status_code=400,
+                    code="CIRCULAR_REFERENCE",
+                    message="子孫フォルダを親フォルダに設定することはできません（循環参照）。",
+                    details={"folder_id": folder_id, "parent_id": new_parent_id},
+                )
+            if curr_id in visited:
+                break
+            visited.add(curr_id)
+            curr = db.get(FileFolder, curr_id)
+            curr_id = curr.parent_id if curr else None
+
+
+def _build_file_folder_ancestors(
+    db: Session, folder_id: int | None, include_trashed: bool = False
+) -> list[FileFolderAncestor]:
+    ancestors: list[FileFolderAncestor] = []
+    visited: set[int] = set()
+    curr_id = folder_id
+    while curr_id is not None and curr_id not in visited:
+        visited.add(curr_id)
+        folder = db.get(FileFolder, curr_id)
+        if folder is None or (not include_trashed and folder.deleted_at is not None):
+            break
+        ancestors.append(FileFolderAncestor(id=folder.id, name=folder.name))
+        curr_id = folder.parent_id
+    ancestors.reverse()
+    return ancestors
+
+
+def purge_expired_file_trash(db: Session, settings: Settings) -> OrphanCleanupResult:
+    cutoff = utcnow() - timedelta(days=TRASH_RETENTION_DAYS)
+    trashed = db.scalars(
+        select(StoredFile)
+        .where(StoredFile.deleted_at.is_not(None))
+        .options(
+            selectinload(StoredFile.attachments),
+            selectinload(StoredFile.task_attachments),
+        )
+    ).all()
+    expired_folders = [
+        f
+        for f in db.scalars(select(FileFolder).where(FileFolder.deleted_at.is_not(None))).all()
+        if f.deleted_at is not None and _ensure_utc(f.deleted_at) <= cutoff
+    ]
+
+    deleted_count = 0
+    freed_bytes = 0
+    paths_to_remove: list[Path] = []
+    for stored in trashed:
+        if stored.deleted_at is None or _ensure_utc(stored.deleted_at) > cutoff:
+            continue
+        for att in list(stored.attachments):
+            db.delete(att)
+        for task_att in list(stored.task_attachments):
+            db.delete(task_att)
+        deleted_count += 1
+        freed_bytes += stored.file_size
+        paths_to_remove.append(settings.upload_dir / stored.stored_path)
+        db.delete(stored)
+
+    expired_folder_ids = {f.id for f in expired_folders}
+    if expired_folder_ids:
+        for child_folder in db.scalars(
+            select(FileFolder).where(FileFolder.parent_id.in_(expired_folder_ids))
+        ).all():
+            if child_folder.id not in expired_folder_ids:
+                child_folder.parent_id = None
+        for child_file in db.scalars(
+            select(StoredFile).where(StoredFile.folder_id.in_(expired_folder_ids))
+        ).all():
+            if child_file.deleted_at is None or _ensure_utc(child_file.deleted_at) > cutoff:
+                child_file.folder_id = None
+        db.flush()
+
+    deleted_folders = 0
+    for folder in expired_folders:
+        if db.get(FileFolder, folder.id) is not None:
+            db.delete(folder)
+            deleted_folders += 1
+
+    if deleted_count > 0 or deleted_folders > 0:
+        db.commit()
+        for path in paths_to_remove:
+            path.unlink(missing_ok=True)
+    return OrphanCleanupResult(
+        deleted_count=deleted_count,
+        freed_bytes=freed_bytes,
+        deleted_folders=deleted_folders,
+    )
 
 
 def compute_relative_storage_path(sha256_hash: str) -> str:
@@ -183,6 +335,8 @@ async def upload_attachment(
 
         if existing_file is not None:
             tmp_path.unlink(missing_ok=True)
+            if existing_file.deleted_at is not None:
+                existing_file.deleted_at = None
             dup = db.scalars(
                 select(WorkItemAttachment).where(
                     WorkItemAttachment.work_item_id == work_item_id,
@@ -261,6 +415,8 @@ async def upload_task_attachment(
 
         if existing_file is not None:
             tmp_path.unlink(missing_ok=True)
+            if existing_file.deleted_at is not None:
+                existing_file.deleted_at = None
             dup = db.scalars(
                 select(TaskAttachment).where(
                     TaskAttachment.task_id == task_id,
@@ -323,7 +479,7 @@ def link_existing_file(
             details={"work_item_id": work_item_id},
         )
     stored = db.get(StoredFile, payload.file_id)
-    if stored is None:
+    if stored is None or stored.deleted_at is not None:
         raise AppError(
             status_code=404,
             code="FILE_NOT_FOUND",
@@ -373,7 +529,7 @@ def link_existing_file_to_task(
             details={"task_id": task_id},
         )
     stored = db.get(StoredFile, payload.file_id)
-    if stored is None:
+    if stored is None or stored.deleted_at is not None:
         raise AppError(
             status_code=404,
             code="FILE_NOT_FOUND",
@@ -491,7 +647,10 @@ def list_files(
     q: str | None = None,
     content_type: str | None = None,
     orphans_only: bool = False,
+    settings: Settings | None = None,
 ) -> list[StoredFileRead]:
+    if settings is not None:
+        purge_expired_file_trash(db, settings)
     wi_ref_subq = (
         select(
             WorkItemAttachment.file_id,
@@ -518,6 +677,7 @@ def list_files(
         )
         .outerjoin(wi_ref_subq, StoredFile.id == wi_ref_subq.c.file_id)
         .outerjoin(task_ref_subq, StoredFile.id == task_ref_subq.c.file_id)
+        .where(StoredFile.deleted_at.is_(None))
         .order_by(StoredFile.created_at.desc(), StoredFile.id.desc())
     )
     rows = db.execute(stmt).all()
@@ -540,6 +700,7 @@ def list_files(
         results.append(
             StoredFileRead(
                 id=stored.id,
+                folder_id=stored.folder_id,
                 sha256_hash=stored.sha256_hash,
                 original_filename=stored.original_filename,
                 description=stored.description,
@@ -554,7 +715,7 @@ def list_files(
 
 def update_file(db: Session, file_id: int, payload: StoredFileUpdate) -> StoredFileDetail:
     stored = db.get(StoredFile, file_id)
-    if stored is None:
+    if stored is None or stored.deleted_at is not None:
         raise AppError(
             status_code=404,
             code="FILE_NOT_FOUND",
@@ -564,6 +725,18 @@ def update_file(db: Session, file_id: int, payload: StoredFileUpdate) -> StoredF
     updates = payload.model_dump(exclude_unset=True)
     if "description" in updates and updates["description"] is not None:
         stored.description = updates["description"]
+    if "folder_id" in updates:
+        new_folder_id = updates["folder_id"]
+        if new_folder_id is not None:
+            folder = db.get(FileFolder, new_folder_id)
+            if folder is None or folder.deleted_at is not None:
+                raise AppError(
+                    status_code=404,
+                    code="FILE_FOLDER_NOT_FOUND",
+                    message="指定されたフォルダが見つかりません。",
+                    details={"folder_id": new_folder_id},
+                )
+        stored.folder_id = new_folder_id
     db.commit()
     return get_file_detail(db, file_id)
 
@@ -571,7 +744,7 @@ def update_file(db: Session, file_id: int, payload: StoredFileUpdate) -> StoredF
 def get_file_detail(db: Session, file_id: int) -> StoredFileDetail:
     stored = db.scalars(
         select(StoredFile)
-        .where(StoredFile.id == file_id)
+        .where(StoredFile.id == file_id, StoredFile.deleted_at.is_(None))
         .options(
             selectinload(StoredFile.attachments)
             .selectinload(WorkItemAttachment.work_item)
@@ -614,6 +787,7 @@ def get_file_detail(db: Session, file_id: int) -> StoredFileDetail:
     )
     return StoredFileDetail(
         id=stored.id,
+        folder_id=stored.folder_id,
         sha256_hash=stored.sha256_hash,
         original_filename=stored.original_filename,
         description=stored.description,
@@ -621,6 +795,7 @@ def get_file_detail(db: Session, file_id: int) -> StoredFileDetail:
         file_size=stored.file_size,
         reference_count=len(references),
         created_at=stored.created_at,
+        ancestors=_build_file_folder_ancestors(db, stored.folder_id),
         references=references,
     )
 
@@ -647,9 +822,10 @@ def get_file_for_download(db: Session, settings: Settings, file_id: int) -> tupl
 
 
 def delete_file(db: Session, settings: Settings, file_id: int, force: bool = False) -> None:
+    _ = settings
     stored = db.scalars(
         select(StoredFile)
-        .where(StoredFile.id == file_id)
+        .where(StoredFile.id == file_id, StoredFile.deleted_at.is_(None))
         .options(
             selectinload(StoredFile.attachments),
             selectinload(StoredFile.task_attachments),
@@ -672,7 +848,6 @@ def delete_file(db: Session, settings: Settings, file_id: int, force: bool = Fal
             details={"file_id": file_id, "reference_count": total_refs},
         )
 
-    rel_path = stored.stored_path
     if force:
         for att in list(stored.attachments):
             db.delete(att)
@@ -680,36 +855,360 @@ def delete_file(db: Session, settings: Settings, file_id: int, force: bool = Fal
             db.delete(task_att)
         db.flush()
 
-    db.delete(stored)
+    stored.deleted_at = utcnow()
     db.commit()
 
-    physical_path = settings.upload_dir / rel_path
-    physical_path.unlink(missing_ok=True)
+
+def list_file_folders(db: Session, settings: Settings | None = None) -> list[FileFolderRead]:
+    if settings is not None:
+        purge_expired_file_trash(db, settings)
+    folders = db.scalars(
+        select(FileFolder)
+        .where(FileFolder.deleted_at.is_(None))
+        .order_by(FileFolder.name, FileFolder.id)
+    ).all()
+    return [FileFolderRead.model_validate(f) for f in folders]
 
 
-def cleanup_orphan_files(db: Session, settings: Settings) -> OrphanCleanupResult:
-    wi_refs = select(WorkItemAttachment.file_id).distinct()
-    task_refs = select(TaskAttachment.file_id).distinct()
-    orphans = db.scalars(
-        select(StoredFile).where(
-            StoredFile.id.not_in(wi_refs),
-            StoredFile.id.not_in(task_refs),
+def create_file_folder(db: Session, payload: FileFolderCreate) -> FileFolderRead:
+    _validate_file_folder_parent(db, None, payload.parent_id)
+    name = payload.name.strip()
+    if not name:
+        raise AppError(
+            status_code=422,
+            code="INVALID_FOLDER_NAME",
+            message="フォルダ名を入力してください。",
+        )
+    folder = FileFolder(name=name, parent_id=payload.parent_id)
+    db.add(folder)
+    db.commit()
+    db.refresh(folder)
+    return FileFolderRead.model_validate(folder)
+
+
+def update_file_folder(db: Session, folder_id: int, payload: FileFolderUpdate) -> FileFolderRead:
+    folder = db.get(FileFolder, folder_id)
+    if folder is None or folder.deleted_at is not None:
+        raise AppError(
+            status_code=404,
+            code="FILE_FOLDER_NOT_FOUND",
+            message="指定されたフォルダが見つかりません。",
+            details={"folder_id": folder_id},
+        )
+    updates = payload.model_dump(exclude_unset=True)
+    if "parent_id" in updates:
+        _validate_file_folder_parent(db, folder.id, updates["parent_id"])
+        folder.parent_id = updates["parent_id"]
+    if "name" in updates and updates["name"] is not None:
+        name = updates["name"].strip()
+        if not name:
+            raise AppError(
+                status_code=422,
+                code="INVALID_FOLDER_NAME",
+                message="フォルダ名を入力してください。",
+            )
+        folder.name = name
+    db.commit()
+    db.refresh(folder)
+    return FileFolderRead.model_validate(folder)
+
+
+def delete_file_folder(
+    db: Session, settings: Settings, folder_id: int, force: bool = False
+) -> None:
+    _ = settings
+    folder = db.get(FileFolder, folder_id)
+    if folder is None or folder.deleted_at is not None:
+        raise AppError(
+            status_code=404,
+            code="FILE_FOLDER_NOT_FOUND",
+            message="指定されたフォルダが見つかりません。",
+            details={"folder_id": folder_id},
+        )
+    folder_ids = _collect_descendant_file_folder_ids(db, folder_id)
+    active_files = db.scalars(
+        select(StoredFile)
+        .where(StoredFile.folder_id.in_(folder_ids), StoredFile.deleted_at.is_(None))
+        .options(
+            selectinload(StoredFile.attachments),
+            selectinload(StoredFile.task_attachments),
         )
     ).all()
 
-    deleted_count = 0
-    freed_bytes = 0
-    paths_to_remove: list[Path] = []
+    in_use_files = [
+        f for f in active_files if len(f.attachments) + len(f.task_attachments) > 0
+    ]
+    if in_use_files and not force:
+        total_refs = sum(len(f.attachments) + len(f.task_attachments) for f in in_use_files)
+        raise AppError(
+            status_code=409,
+            code="FILE_IN_USE",
+            message="このフォルダ内にはタスクまたは作業項目から参照されているファイルが含まれています。",
+            details={
+                "folder_id": folder_id,
+                "in_use_file_count": len(in_use_files),
+                "reference_count": total_refs,
+            },
+        )
 
-    for stored in orphans:
-        deleted_count += 1
-        freed_bytes += stored.file_size
-        paths_to_remove.append(settings.upload_dir / stored.stored_path)
-        db.delete(stored)
+    if force:
+        for f in in_use_files:
+            for att in list(f.attachments):
+                db.delete(att)
+            for task_att in list(f.task_attachments):
+                db.delete(task_att)
+        db.flush()
 
+    now = utcnow()
+    for f_folder in db.scalars(select(FileFolder).where(FileFolder.id.in_(folder_ids))).all():
+        if f_folder.deleted_at is None:
+            f_folder.deleted_at = now
+    for stored in active_files:
+        stored.deleted_at = now
     db.commit()
 
+
+def list_trashed_file_folders(db: Session, settings: Settings) -> list[TrashedFileFolderRead]:
+    purge_expired_file_trash(db, settings)
+    rows = db.scalars(
+        select(FileFolder)
+        .where(FileFolder.deleted_at.is_not(None))
+        .order_by(FileFolder.deleted_at.desc(), FileFolder.id.desc())
+    ).all()
+    results: list[TrashedFileFolderRead] = []
+    for folder in rows:
+        assert folder.deleted_at is not None
+        deleted_utc = _ensure_utc(folder.deleted_at)
+        ancestors = _build_file_folder_ancestors(db, folder.parent_id, include_trashed=True)
+        results.append(
+            TrashedFileFolderRead(
+                id=folder.id,
+                parent_id=folder.parent_id,
+                name=folder.name,
+                folder_path=" / ".join(a.name for a in ancestors),
+                deleted_at=deleted_utc,
+                expires_at=deleted_utc + timedelta(days=TRASH_RETENTION_DAYS),
+                created_at=folder.created_at,
+                updated_at=folder.updated_at,
+            )
+        )
+    return results
+
+
+def restore_file_folder(db: Session, folder_id: int) -> FileFolderRead:
+    folder = db.get(FileFolder, folder_id)
+    if folder is None or folder.deleted_at is None:
+        raise AppError(
+            status_code=404,
+            code="TRASHED_FILE_FOLDER_NOT_FOUND",
+            message="ゴミ箱に指定されたフォルダが見つかりません。",
+            details={"folder_id": folder_id},
+        )
+    if folder.parent_id is not None:
+        parent = db.get(FileFolder, folder.parent_id)
+        if parent is None or parent.deleted_at is not None:
+            folder.parent_id = None
+    folder_ids = _collect_descendant_file_folder_ids(db, folder_id)
+    for f in db.scalars(select(FileFolder).where(FileFolder.id.in_(folder_ids))).all():
+        f.deleted_at = None
+    for sf in db.scalars(select(StoredFile).where(StoredFile.folder_id.in_(folder_ids))).all():
+        sf.deleted_at = None
+    db.commit()
+    db.refresh(folder)
+    return FileFolderRead.model_validate(folder)
+
+
+def _permanently_delete_folder_subtree(
+    db: Session, settings: Settings, folder_id: int
+) -> tuple[int, int, int, list[Path]]:
+    folder_ids = set(_collect_descendant_file_folder_ids(db, folder_id))
+    trashed_folder_ids: set[int] = set()
+    active_folder_ids: set[int] = set()
+    all_sub_folders = db.scalars(select(FileFolder).where(FileFolder.id.in_(folder_ids))).all()
+    for sub in all_sub_folders:
+        if sub.deleted_at is not None:
+            trashed_folder_ids.add(sub.id)
+        else:
+            active_folder_ids.add(sub.id)
+
+    # Detach any active subfolders whose parent is being deleted
+    for sub in all_sub_folders:
+        if sub.id in active_folder_ids and sub.parent_id in trashed_folder_ids:
+            sub.parent_id = None
+
+    deleted_files = 0
+    freed_bytes = 0
+    paths_to_remove: list[Path] = []
+    files_in_trashed = db.scalars(
+        select(StoredFile)
+        .where(StoredFile.folder_id.in_(trashed_folder_ids))
+        .options(
+            selectinload(StoredFile.attachments),
+            selectinload(StoredFile.task_attachments),
+        )
+    ).all()
+    for sf in files_in_trashed:
+        if sf.deleted_at is None:
+            sf.folder_id = None
+        else:
+            for att in list(sf.attachments):
+                db.delete(att)
+            for task_att in list(sf.task_attachments):
+                db.delete(task_att)
+            deleted_files += 1
+            freed_bytes += sf.file_size
+            paths_to_remove.append(settings.upload_dir / sf.stored_path)
+            db.delete(sf)
+
+    db.flush()
+    deleted_folders = 0
+    for fid in trashed_folder_ids:
+        target = db.get(FileFolder, fid)
+        if target is not None:
+            db.delete(target)
+            deleted_folders += 1
+
+    return deleted_files, freed_bytes, deleted_folders, paths_to_remove
+
+
+def permanently_delete_file_folder(db: Session, settings: Settings, folder_id: int) -> None:
+    folder = db.get(FileFolder, folder_id)
+    if folder is None or folder.deleted_at is None:
+        raise AppError(
+            status_code=404,
+            code="TRASHED_FILE_FOLDER_NOT_FOUND",
+            message="ゴミ箱に指定されたフォルダが見つかりません。",
+            details={"folder_id": folder_id},
+        )
+    _, _, _, paths_to_remove = _permanently_delete_folder_subtree(db, settings, folder_id)
+    db.commit()
     for path in paths_to_remove:
         path.unlink(missing_ok=True)
 
-    return OrphanCleanupResult(deleted_count=deleted_count, freed_bytes=freed_bytes)
+
+def list_trashed_files(db: Session, settings: Settings) -> list[TrashedFileRead]:
+    purge_expired_file_trash(db, settings)
+    rows = db.scalars(
+        select(StoredFile)
+        .where(StoredFile.deleted_at.is_not(None))
+        .order_by(StoredFile.deleted_at.desc(), StoredFile.id.desc())
+    ).all()
+    results: list[TrashedFileRead] = []
+    for stored in rows:
+        assert stored.deleted_at is not None
+        deleted_utc = _ensure_utc(stored.deleted_at)
+        ancestors = _build_file_folder_ancestors(db, stored.folder_id, include_trashed=True)
+        results.append(
+            TrashedFileRead(
+                id=stored.id,
+                folder_id=stored.folder_id,
+                folder_path=" / ".join(a.name for a in ancestors),
+                sha256_hash=stored.sha256_hash,
+                original_filename=stored.original_filename,
+                description=stored.description,
+                content_type=stored.content_type,
+                file_size=stored.file_size,
+                created_at=stored.created_at,
+                deleted_at=deleted_utc,
+                expires_at=deleted_utc + timedelta(days=TRASH_RETENTION_DAYS),
+            )
+        )
+    return results
+
+
+def restore_file(db: Session, file_id: int) -> StoredFileDetail:
+    stored = db.get(StoredFile, file_id)
+    if stored is None or stored.deleted_at is None:
+        raise AppError(
+            status_code=404,
+            code="TRASHED_FILE_NOT_FOUND",
+            message="ゴミ箱に指定されたファイルが見つかりません。",
+            details={"file_id": file_id},
+        )
+    if stored.folder_id is not None:
+        parent_folder = db.get(FileFolder, stored.folder_id)
+        if parent_folder is None or parent_folder.deleted_at is not None:
+            stored.folder_id = None
+    stored.deleted_at = None
+    db.commit()
+    return get_file_detail(db, file_id)
+
+
+def permanently_delete_file(db: Session, settings: Settings, file_id: int) -> None:
+    stored = db.scalars(
+        select(StoredFile)
+        .where(StoredFile.id == file_id, StoredFile.deleted_at.is_not(None))
+        .options(
+            selectinload(StoredFile.attachments),
+            selectinload(StoredFile.task_attachments),
+        )
+    ).first()
+    if stored is None:
+        raise AppError(
+            status_code=404,
+            code="TRASHED_FILE_NOT_FOUND",
+            message="ゴミ箱に指定されたファイルが見つかりません。",
+            details={"file_id": file_id},
+        )
+    rel_path = stored.stored_path
+    for att in list(stored.attachments):
+        db.delete(att)
+    for task_att in list(stored.task_attachments):
+        db.delete(task_att)
+    db.flush()
+    db.delete(stored)
+    db.commit()
+    (settings.upload_dir / rel_path).unlink(missing_ok=True)
+
+
+def purge_file_trash(
+    db: Session, settings: Settings, payload: FileTrashPurgeRequest
+) -> OrphanCleanupResult:
+    if not payload.file_ids and not payload.folder_ids:
+        return OrphanCleanupResult(deleted_count=0, freed_bytes=0, deleted_folders=0)
+
+    deleted_count = 0
+    freed_bytes = 0
+    deleted_folders = 0
+    paths_to_remove: list[Path] = []
+
+    if payload.file_ids:
+        targets = db.scalars(
+            select(StoredFile)
+            .where(StoredFile.id.in_(set(payload.file_ids)), StoredFile.deleted_at.is_not(None))
+            .options(
+                selectinload(StoredFile.attachments),
+                selectinload(StoredFile.task_attachments),
+            )
+        ).all()
+        for stored in targets:
+            for att in list(stored.attachments):
+                db.delete(att)
+            for task_att in list(stored.task_attachments):
+                db.delete(task_att)
+            deleted_count += 1
+            freed_bytes += stored.file_size
+            paths_to_remove.append(settings.upload_dir / stored.stored_path)
+            db.delete(stored)
+        db.flush()
+
+    for fid in set(payload.folder_ids):
+        folder = db.get(FileFolder, fid)
+        if folder is not None and folder.deleted_at is not None:
+            d_files, f_bytes, d_folders, f_paths = _permanently_delete_folder_subtree(
+                db, settings, fid
+            )
+            deleted_count += d_files
+            freed_bytes += f_bytes
+            deleted_folders += d_folders
+            paths_to_remove.extend(f_paths)
+
+    if deleted_count > 0 or deleted_folders > 0:
+        db.commit()
+        for path in paths_to_remove:
+            path.unlink(missing_ok=True)
+    return OrphanCleanupResult(
+        deleted_count=deleted_count,
+        freed_bytes=freed_bytes,
+        deleted_folders=deleted_folders,
+    )

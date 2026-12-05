@@ -1,7 +1,8 @@
 import mermaid from "mermaid";
-import { useEffect, useMemo, useRef } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { copyTextToClipboard } from "../utils/clipboard";
-import { renderMarkdownToSafeHtml } from "../utils/markdown";
+import { renderMarkdownWithToc } from "../utils/markdown";
+import { MarkdownToc } from "./MarkdownToc";
 
 let mermaidInitialized = false;
 
@@ -15,18 +16,20 @@ interface MarkdownViewProps {
   content: string;
   emptyMessage?: string;
   className?: string;
+  showToc?: boolean;
 }
 
 export function MarkdownView({
   content,
   emptyMessage = "内容がまだ記述されていません。",
   className = "",
+  showToc = false,
 }: MarkdownViewProps) {
-  const containerRef = useRef<HTMLDivElement>(null);
-  const html = useMemo(() => renderMarkdownToSafeHtml(content), [content]);
+  const [containerEl, setContainerEl] = useState<HTMLDivElement | null>(null);
+  const { html, toc } = useMemo(() => renderMarkdownWithToc(content), [content]);
 
   useEffect(() => {
-    const el = containerRef.current;
+    const el = containerEl;
     if (!el || !html) return;
 
     const timers: number[] = [];
@@ -114,17 +117,22 @@ export function MarkdownView({
       cleanups.forEach((fn) => fn());
       timers.forEach((id) => window.clearTimeout(id));
     };
-  }, [html]);
+  }, [containerEl, html]);
 
   if (!content.trim()) {
     return <p className="text-sm text-slate-400 italic">{emptyMessage}</p>;
   }
 
   return (
-    <div
-      ref={containerRef}
-      className={`markdown-body break-words ${className}`}
-      dangerouslySetInnerHTML={{ __html: html }}
-    />
+    <div className={showToc ? "flex flex-col-reverse gap-6 lg:flex-row lg:items-start" : ""}>
+      <div className={showToc ? "min-w-0 flex-1" : ""}>
+        <div
+          ref={setContainerEl}
+          className={`markdown-body break-words ${className}`}
+          dangerouslySetInnerHTML={{ __html: html }}
+        />
+      </div>
+      {showToc && <MarkdownToc items={toc} containerEl={containerEl} />}
+    </div>
   );
 }

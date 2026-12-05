@@ -1,25 +1,48 @@
 import {
+  BookOpen,
+  CheckCircle2,
   ChevronDown,
   ChevronRight,
   Download,
+  ExternalLink,
   FilePlus,
   FileText,
   Folder,
   FolderOpen,
   FolderPlus,
   GripVertical,
+  History,
+  Inbox,
+  Keyboard,
+  List,
   Pencil,
+  RotateCcw,
   Save,
   Search,
   Trash2,
   X,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useSearchParams } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import { api, ApiError } from "../api/client";
 import { MarkdownEditor } from "../components/MarkdownEditor";
+import { MarkdownHelpPanel, type MarkdownHelpTab } from "../components/MarkdownHelpPanel";
 import { MarkdownView } from "../components/MarkdownView";
-import type { NoteDetail, NoteFolder, NoteSummary } from "../types/api";
+import { NoteVersionHistoryModal } from "../components/NoteVersionHistoryModal";
+import type {
+  NoteDetail,
+  NoteFolder,
+  NoteSummary,
+  RetrospectiveAction,
+  TrashedNote,
+  TrashedNoteFolder,
+} from "../types/api";
+import {
+  TRASH_RETENTION_DAYS,
+  formatTrashDateTime,
+  getRemainingTrashDays,
+} from "../utils/trash";
+import { openNotePopout, subscribeNoteUpdated } from "../utils/notePopout";
 import {
   DEFAULT_SIDEBAR_WIDTH,
   MAX_SIDEBAR_WIDTH,
@@ -109,6 +132,79 @@ export function NotesPage() {
   const [isResizing, setIsResizing] = useState(false);
   const containerRef = useRef<HTMLDivElement>(null);
 
+  // Knowledge action candidates for notes (manual reflection)
+  const [noteCandidates, setNoteCandidates] = useState<RetrospectiveAction[]>([]);
+  const [showCandidates, setShowCandidates] = useState(true);
+  const [showHistoryModal, setShowHistoryModal] = useState(false);
+  const [activeHelpTab, setActiveHelpTab] = useState<MarkdownHelpTab | null>(null);
+  const [showToc, setShowToc] = useState(true);
+
+  // Trash tab state
+  const [activeTab, setActiveTab] = useState<"notes" | "trash">("notes");
+  const [trashedFolders, setTrashedFolders] = useState<TrashedNoteFolder[]>([]);
+  const [trashedNotes, setTrashedNotes] = useState<TrashedNote[]>([]);
+  const [loadingTrash, setLoadingTrash] = useState(false);
+  const [selectedTrashFolderIds, setSelectedTrashFolderIds] = useState<Set<number>>(new Set());
+  const [selectedTrashNoteIds, setSelectedTrashNoteIds] = useState<Set<number>>(new Set());
+
+  const loadTrash = useCallback(async (silent = false) => {
+    if (!silent) setLoadingTrash(true);
+    try {
+      const data = await api.getNoteTrash();
+      setTrashedFolders(data.folders);
+      setTrashedNotes(data.notes);
+      setSelectedTrashFolderIds((prev) => {
+        const valid = new Set(data.folders.map((f) => f.id));
+        const next = new Set<number>();
+        for (const id of prev) if (valid.has(id)) next.add(id);
+        return next;
+      });
+      setSelectedTrashNoteIds((prev) => {
+        const valid = new Set(data.notes.map((n) => n.id));
+        const next = new Set<number>();
+        for (const id of prev) if (valid.has(id)) next.add(id);
+        return next;
+      });
+    } catch (err) {
+      if (!silent) {
+        setError(err instanceof ApiError ? err.message : "ゴミ箱の取得に失敗しました。");
+      }
+    } finally {
+      if (!silent) setLoadingTrash(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadTrash(true);
+  }, [loadTrash]);
+
+  const loadNoteCandidates = useCallback(async () => {
+    try {
+      const items = await api.listActionCandidates({
+        target: "knowledge",
+        include_completed: false,
+      });
+      setNoteCandidates(items);
+    } catch {
+      // Optional panel; keep notes page usable even if ledger endpoint is unavailable
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadNoteCandidates();
+  }, [loadNoteCandidates]);
+
+  const handleMarkCandidateReflected = async (action: RetrospectiveAction) => {
+    setError(null);
+    try {
+      await api.updateRetrospectiveActionFlags(action.id, { note_reflected: true });
+      setStatusMessage(`「${action.title}」をノート反映済みにしました。`);
+      await loadNoteCandidates();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "反映済みフラグの更新に失敗しました。");
+    }
+  };
+
   const loadTree = useCallback(async () => {
     setError(null);
     try {
@@ -149,6 +245,16 @@ export function NotesPage() {
       void loadNote(parsed);
     }
   }, [queryNoteId, loadNote]);
+
+  // Sync changes saved in a popout window
+  useEffect(() => {
+    return subscribeNoteUpdated((updatedNoteId) => {
+      void loadTree();
+      if (selectedNoteId === updatedNoteId && mode === "view") {
+        void loadNote(updatedNoteId);
+      }
+    });
+  }, [loadTree, loadNote, selectedNoteId, mode]);
 
   // Mouse drag resizing for left/right pane divider
   useEffect(() => {
@@ -232,6 +338,7 @@ export function NotesPage() {
     setDraftTitle("");
     setDraftContent("");
     setDraftFolderId(folderId !== null ? String(folderId) : "");
+    setActiveHelpTab(null);
     setMode("create");
     if (folderId !== null) {
       setCollapsed((prev) => {
@@ -248,6 +355,7 @@ export function NotesPage() {
     setDraftTitle(selectedNote.title);
     setDraftContent(selectedNote.content);
     setDraftFolderId(selectedNote.folder_id !== null ? String(selectedNote.folder_id) : "");
+    setActiveHelpTab(null);
     setMode("edit");
   };
 
@@ -287,11 +395,17 @@ export function NotesPage() {
   };
 
   const handleDeleteNote = async (noteId: number, title: string) => {
-    if (!window.confirm(`ノート「${title}」を削除しますか？`)) return;
+    if (
+      !window.confirm(
+        `ノート「${title}」をゴミ箱へ移動しますか？（${TRASH_RETENTION_DAYS}日間保持され、復元できます）`,
+      )
+    )
+      return;
     setError(null);
     try {
       await api.deleteNote(noteId);
-      await loadTree();
+      await Promise.all([loadTree(), loadTrash(true)]);
+      setStatusMessage(`ノート「${title}」をゴミ箱へ移動しました。`);
       if (selectedNoteId === noteId) {
         setSelectedNoteId(null);
         setSelectedNote(null);
@@ -531,16 +645,22 @@ export function NotesPage() {
     const { folderCount, noteCount } = countFolderDescendants(folder.id, folders, notes);
     const detailText =
       folderCount > 0 || noteCount > 0
-        ? `\n配下の子フォルダ ${folderCount} 件・ノート ${noteCount} 件もすべて再帰的に削除されます。`
+        ? `\n配下の子フォルダ ${folderCount} 件・ノート ${noteCount} 件も一緒にゴミ箱へ移動します。`
         : "";
-    if (!window.confirm(`フォルダ「${folder.name}」を削除しますか？${detailText}`)) return;
+    if (
+      !window.confirm(
+        `フォルダ「${folder.name}」をゴミ箱へ移動しますか？（${TRASH_RETENTION_DAYS}日間保持され、復元できます）${detailText}`,
+      )
+    )
+      return;
 
     setError(null);
     try {
       await api.deleteNoteFolder(folder.id);
-      const data = await api.getNoteTree();
+      const [data] = await Promise.all([api.getNoteTree(), loadTrash(true)]);
       setFolders(data.folders);
       setNotes(data.notes);
+      setStatusMessage(`フォルダ「${folder.name}」をゴミ箱へ移動しました。`);
       if (selectedNoteId !== null && !data.notes.some((n) => n.id === selectedNoteId)) {
         setSelectedNoteId(null);
         setSelectedNote(null);
@@ -548,6 +668,100 @@ export function NotesPage() {
       }
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "フォルダの削除に失敗しました。");
+    }
+  };
+
+  const handleRestoreNote = async (note: TrashedNote) => {
+    setError(null);
+    try {
+      await api.restoreNote(note.id);
+      setStatusMessage(`ノート「${note.title}」を復元しました。`);
+      await Promise.all([loadTree(), loadTrash()]);
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "ノートの復元に失敗しました。");
+    }
+  };
+
+  const handleRestoreFolder = async (folder: TrashedNoteFolder) => {
+    setError(null);
+    try {
+      await api.restoreNoteFolder(folder.id);
+      setStatusMessage(`フォルダ「${folder.name}」を復元しました。`);
+      await Promise.all([loadTree(), loadTrash()]);
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "フォルダの復元に失敗しました。");
+    }
+  };
+
+  const handlePermanentDeleteNote = async (note: TrashedNote) => {
+    if (
+      !window.confirm(
+        `ノート「${note.title}」を完全に削除しますか？この操作は取り消せません。`,
+      )
+    )
+      return;
+    setError(null);
+    try {
+      await api.permanentlyDeleteNote(note.id);
+      setStatusMessage(`ノート「${note.title}」を完全に削除しました。`);
+      await loadTrash();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "ノートの完全削除に失敗しました。");
+    }
+  };
+
+  const handlePermanentDeleteFolder = async (folder: TrashedNoteFolder) => {
+    if (
+      !window.confirm(
+        `フォルダ「${folder.name}」と配下のゴミ箱項目を完全に削除しますか？この操作は取り消せません。`,
+      )
+    )
+      return;
+    setError(null);
+    try {
+      await api.permanentlyDeleteNoteFolder(folder.id);
+      setStatusMessage(`フォルダ「${folder.name}」を完全に削除しました。`);
+      await loadTrash();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "フォルダの完全削除に失敗しました。");
+    }
+  };
+
+  const handlePurgeSelectedTrash = async () => {
+    const folderIds = Array.from(selectedTrashFolderIds);
+    const noteIds = Array.from(selectedTrashNoteIds);
+    const totalSelected = folderIds.length + noteIds.length;
+    if (totalSelected === 0) return;
+    if (
+      !window.confirm(
+        `選択した ${totalSelected} 件の項目を完全に削除しますか？この操作は取り消せません。`,
+      )
+    )
+      return;
+    setError(null);
+    try {
+      const res = await api.purgeNoteTrash({ note_ids: noteIds, folder_ids: folderIds });
+      setSelectedTrashFolderIds(new Set());
+      setSelectedTrashNoteIds(new Set());
+      setStatusMessage(
+        `フォルダ ${res.deleted_folders} 件・ノート ${res.deleted_notes} 件を完全に削除しました。`,
+      );
+      await loadTrash();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "選択項目の完全削除に失敗しました。");
+    }
+  };
+
+  const totalTrashCount = trashedFolders.length + trashedNotes.length;
+  const totalSelectedTrashCount = selectedTrashFolderIds.size + selectedTrashNoteIds.size;
+
+  const toggleSelectAllNoteTrash = () => {
+    if (totalTrashCount > 0 && totalSelectedTrashCount === totalTrashCount) {
+      setSelectedTrashFolderIds(new Set());
+      setSelectedTrashNoteIds(new Set());
+    } else {
+      setSelectedTrashFolderIds(new Set(trashedFolders.map((f) => f.id)));
+      setSelectedTrashNoteIds(new Set(trashedNotes.map((n) => n.id)));
     }
   };
 
@@ -712,24 +926,78 @@ export function NotesPage() {
             Markdown・Mermaid 対応のメモを階層フォルダで整理できます。ツリー内のフォルダやノートはドラッグ＆ドロップで階層移動できます。
           </p>
         </div>
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={() => openCreateFolderModal(null, null)}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50"
+        {activeTab === "notes" && (
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => openCreateFolderModal(null, null)}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50"
+            >
+              <FolderPlus className="h-4 w-4 text-amber-600" aria-hidden="true" />
+              フォルダ作成
+            </button>
+            <button
+              type="button"
+              onClick={() => startCreateNote(null)}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3.5 py-2 text-sm font-medium text-white shadow-xs hover:bg-blue-700"
+            >
+              <FilePlus className="h-4 w-4" aria-hidden="true" />
+              ノート作成
+            </button>
+          </div>
+        )}
+      </div>
+
+      {/* Tabs: Notes / Trash */}
+      <div
+        role="tablist"
+        aria-label="ノート表示切替"
+        className="flex flex-wrap items-center gap-1.5 rounded-xl border border-slate-200 bg-white p-1.5 shadow-xs"
+      >
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === "notes"}
+          onClick={() => setActiveTab("notes")}
+          className={`inline-flex items-center gap-2 rounded-lg px-3.5 py-2 text-xs font-semibold transition-colors ${
+            activeTab === "notes"
+              ? "bg-slate-900 text-white shadow-2xs"
+              : "text-slate-600 hover:bg-slate-100"
+          }`}
+        >
+          <span>ノート一覧</span>
+          <span
+            className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${
+              activeTab === "notes" ? "bg-white/20 text-white" : "bg-slate-100 text-slate-700"
+            }`}
           >
-            <FolderPlus className="h-4 w-4 text-amber-600" aria-hidden="true" />
-            フォルダ作成
-          </button>
-          <button
-            type="button"
-            onClick={() => startCreateNote(null)}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3.5 py-2 text-sm font-medium text-white shadow-xs hover:bg-blue-700"
+            {notes.length}
+          </span>
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === "trash"}
+          onClick={() => {
+            setActiveTab("trash");
+            void loadTrash();
+          }}
+          className={`inline-flex items-center gap-2 rounded-lg px-3.5 py-2 text-xs font-semibold transition-colors ${
+            activeTab === "trash"
+              ? "bg-rose-600 text-white shadow-2xs"
+              : "text-slate-600 hover:bg-rose-50 hover:text-rose-700"
+          }`}
+        >
+          <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+          <span>ゴミ箱</span>
+          <span
+            className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${
+              activeTab === "trash" ? "bg-white/20 text-white" : "bg-rose-50 text-rose-700"
+            }`}
           >
-            <FilePlus className="h-4 w-4" aria-hidden="true" />
-            ノート作成
-          </button>
-        </div>
+            {totalTrashCount}
+          </span>
+        </button>
       </div>
 
       {error && (
@@ -755,11 +1023,280 @@ export function NotesPage() {
         </div>
       )}
 
-      {/* Split Pane Workspace */}
-      <div
-        ref={containerRef}
-        className="flex min-h-[580px] flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-xs md:flex-row"
-      >
+      {/* Knowledge Action Candidates for Notes */}
+      {noteCandidates.length > 0 && (
+        <section
+          aria-label="ノート登録候補"
+          className="rounded-xl border border-purple-200 bg-purple-50/50 p-4 space-y-3"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Inbox className="h-4 w-4 text-purple-600" aria-hidden="true" />
+              <h2 className="text-sm font-bold text-slate-900">
+                ノート登録候補（振り返り Knowledge Action: {noteCandidates.length} 件）
+              </h2>
+              <span className="text-xs text-slate-500">
+                手動でノートへ反映後、「反映済みにする」を押すと候補から非表示になります
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowCandidates((prev) => !prev)}
+              className="text-xs font-medium text-purple-700 hover:underline"
+            >
+              {showCandidates ? "折りたたむ" : "展開する"}
+            </button>
+          </div>
+
+          {showCandidates && (
+            <div className="grid grid-cols-1 gap-2.5 md:grid-cols-2 lg:grid-cols-3">
+              {noteCandidates.map((cand) => (
+                <article
+                  key={cand.id}
+                  className="rounded-lg border border-purple-200 bg-white p-3 space-y-2 shadow-2xs"
+                >
+                  <div className="space-y-1">
+                    <div className="flex flex-wrap items-center justify-between gap-1 text-[11px] text-slate-500">
+                      {cand.task_id && cand.task_title ? (
+                        <Link
+                          to={`/ledgers?tab=retrospectives&taskId=${cand.task_id}`}
+                          className="truncate text-purple-700 hover:underline"
+                        >
+                          タスク: {cand.task_title}
+                        </Link>
+                      ) : (
+                        <span className="truncate">{cand.retrospective_title}</span>
+                      )}
+                    </div>
+                    <h3 className="text-sm font-semibold text-slate-900">{cand.title}</h3>
+                  </div>
+
+                  {cand.description.trim() && (
+                    <div className="max-h-28 overflow-y-auto rounded bg-slate-50 px-2.5 py-1.5 text-xs">
+                      <MarkdownView content={cand.description} />
+                    </div>
+                  )}
+
+                  <div className="flex justify-end pt-1">
+                    <button
+                      type="button"
+                      onClick={() => void handleMarkCandidateReflected(cand)}
+                      className="inline-flex items-center gap-1 rounded-md bg-purple-600 px-2.5 py-1 text-xs font-medium text-white hover:bg-purple-700"
+                    >
+                      <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
+                      反映済みにする
+                    </button>
+                  </div>
+                </article>
+              ))}
+            </div>
+          )}
+        </section>
+      )}
+
+      {/* Trash Workspace OR Split Pane Workspace */}
+      {activeTab === "trash" ? (
+        <div className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-200 bg-amber-50/70 px-4 py-3 text-xs text-amber-900">
+            <span>
+              ゴミ箱のフォルダ・ノートは削除から <strong>{TRASH_RETENTION_DAYS} 日</strong>{" "}
+              経過すると自動的に完全削除されます。手動で選択して完全に削除することもできます。
+            </span>
+            <div className="flex items-center gap-2">
+              {totalTrashCount > 0 && (
+                <label className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-700 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={totalTrashCount > 0 && totalSelectedTrashCount === totalTrashCount}
+                    onChange={toggleSelectAllNoteTrash}
+                    aria-label="ゴミ箱の項目をすべて選択"
+                    className="rounded border-slate-300"
+                  />
+                  すべて選択
+                </label>
+              )}
+              <button
+                type="button"
+                disabled={totalSelectedTrashCount === 0}
+                onClick={() => void handlePurgeSelectedTrash()}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-rose-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-rose-700 disabled:opacity-40"
+              >
+                <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                選択項目を完全に削除 ({totalSelectedTrashCount})
+              </button>
+            </div>
+          </div>
+
+          {loadingTrash ? (
+            <div className="rounded-xl border border-slate-200 bg-white p-8 text-center text-sm text-slate-400">
+              読み込み中...
+            </div>
+          ) : totalTrashCount === 0 ? (
+            <div className="rounded-xl border border-dashed border-slate-300 bg-white p-10 text-center text-sm text-slate-400">
+              ゴミ箱にノートやフォルダはありません。
+            </div>
+          ) : (
+            <div className="space-y-4">
+              {trashedFolders.length > 0 && (
+                <section
+                  aria-label="ゴミ箱のフォルダ"
+                  className="rounded-xl border border-slate-200 bg-white shadow-xs overflow-hidden"
+                >
+                  <header className="border-b border-slate-200 bg-slate-50 px-4 py-2.5 text-xs font-semibold text-slate-700">
+                    フォルダ ({trashedFolders.length} 件)
+                  </header>
+                  <ul className="divide-y divide-slate-100">
+                    {trashedFolders.map((folder) => {
+                      const remainingDays = getRemainingTrashDays(folder.expires_at);
+                      return (
+                        <li
+                          key={folder.id}
+                          className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 text-sm hover:bg-slate-50/70"
+                        >
+                          <div className="flex items-start gap-3 min-w-0 flex-1">
+                            <input
+                              type="checkbox"
+                              checked={selectedTrashFolderIds.has(folder.id)}
+                              onChange={() =>
+                                setSelectedTrashFolderIds((prev) => {
+                                  const next = new Set(prev);
+                                  if (next.has(folder.id)) next.delete(folder.id);
+                                  else next.add(folder.id);
+                                  return next;
+                                })
+                              }
+                              aria-label={`フォルダ ${folder.name} を選択`}
+                              className="mt-1 rounded border-slate-300"
+                            />
+                            <Folder
+                              className="mt-0.5 h-4 w-4 shrink-0 text-amber-500"
+                              aria-hidden="true"
+                            />
+                            <div className="min-w-0">
+                              <div className="font-medium text-slate-900 truncate">
+                                {folder.name}
+                              </div>
+                              <div className="mt-0.5 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs text-slate-500">
+                                {folder.folder_path && <span>元の場所: {folder.folder_path}</span>}
+                                <span>削除日時: {formatTrashDateTime(folder.deleted_at)}</span>
+                                <span className="font-medium text-amber-700">
+                                  あと {remainingDays} 日で自動削除
+                                </span>
+                              </div>
+                            </div>
+                          </div>
+                          <div className="flex shrink-0 items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => void handleRestoreFolder(folder)}
+                              className="inline-flex items-center gap-1 rounded-md border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-xs font-medium text-emerald-700 hover:bg-emerald-100"
+                            >
+                              <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+                              復元
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void handlePermanentDeleteFolder(folder)}
+                              className="inline-flex items-center gap-1 rounded-md border border-rose-200 bg-rose-50 px-2.5 py-1 text-xs font-medium text-rose-700 hover:bg-rose-100"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                              完全に削除
+                            </button>
+                          </div>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </section>
+              )}
+
+              {trashedNotes.length > 0 && (
+                <section
+                  aria-label="ゴミ箱のノート"
+                  className="rounded-xl border border-slate-200 bg-white shadow-xs overflow-hidden"
+                >
+                  <header className="border-b border-slate-200 bg-slate-50 px-4 py-2.5 text-xs font-semibold text-slate-700">
+                    ノート ({trashedNotes.length} 件)
+                  </header>
+                  <ul className="divide-y divide-slate-100">
+                    {trashedNotes.map((note) => {
+                      const remainingDays = getRemainingTrashDays(note.expires_at);
+                      return (
+                        <li
+                          key={note.id}
+                          className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 text-sm hover:bg-slate-50/70"
+                        >
+                          <div className="flex items-start gap-3 min-w-0 flex-1">
+                            <input
+                              type="checkbox"
+                              checked={selectedTrashNoteIds.has(note.id)}
+                              onChange={() =>
+                                setSelectedTrashNoteIds((prev) => {
+                                  const next = new Set(prev);
+                                  if (next.has(note.id)) next.delete(note.id);
+                                  else next.add(note.id);
+                                  return next;
+                                })
+                              }
+                              aria-label={`ノート ${note.title} を選択`}
+                              className="mt-1 rounded border-slate-300"
+                            />
+                            <FileText
+                              className="mt-0.5 h-4 w-4 shrink-0 text-slate-400"
+                              aria-hidden="true"
+                            />
+                            <div className="min-w-0">
+                              <div className="font-medium text-slate-900 truncate">
+                                {note.title}
+                              </div>
+                              {note.content_preview && (
+                                <p className="mt-0.5 truncate text-xs text-slate-500">
+                                  {note.content_preview}
+                                </p>
+                              )}
+                              <div className="mt-0.5 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs text-slate-500">
+                                <span>
+                                  元の場所: {note.folder_path ? note.folder_path : "トップ直下"}
+                                </span>
+                                <span>削除日時: {formatTrashDateTime(note.deleted_at)}</span>
+                                <span className="font-medium text-amber-700">
+                                  あと {remainingDays} 日で自動削除
+                                </span>
+                              </div>
+                            </div>
+                          </div>
+                          <div className="flex shrink-0 items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => void handleRestoreNote(note)}
+                              className="inline-flex items-center gap-1 rounded-md border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-xs font-medium text-emerald-700 hover:bg-emerald-100"
+                            >
+                              <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+                              復元
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void handlePermanentDeleteNote(note)}
+                              className="inline-flex items-center gap-1 rounded-md border border-rose-200 bg-rose-50 px-2.5 py-1 text-xs font-medium text-rose-700 hover:bg-rose-100"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                              完全に削除
+                            </button>
+                          </div>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </section>
+              )}
+            </div>
+          )}
+        </div>
+      ) : (
+        <div
+          ref={containerRef}
+          className="flex min-h-[580px] flex-col overflow-clip rounded-xl border border-slate-200 bg-white shadow-xs md:flex-row"
+        >
         {/* Left Pane: Folder & Note Tree */}
         <aside
           aria-label="ノートフォルダツリー"
@@ -862,7 +1399,33 @@ export function NotesPage() {
                 <h2 className="text-lg font-bold text-slate-900">
                   {mode === "create" ? "新規ノート作成" : "ノートを編集"}
                 </h2>
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  {mode === "edit" && selectedNote && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const isDirty =
+                          draftTitle !== selectedNote.title ||
+                          draftContent !== selectedNote.content ||
+                          draftFolderId !==
+                            (selectedNote.folder_id !== null ? String(selectedNote.folder_id) : "");
+                        if (
+                          isDirty &&
+                          !window.confirm(
+                            "未保存の変更があります。保存済みの内容を別ウィンドウで開きますか？",
+                          )
+                        ) {
+                          return;
+                        }
+                        openNotePopout(selectedNote.id, "edit");
+                      }}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm font-medium text-slate-700 hover:bg-slate-50"
+                      title="広い別ウィンドウで編集する"
+                    >
+                      <ExternalLink className="h-4 w-4" aria-hidden="true" />
+                      別ウィンドウで編集
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => setMode("view")}
@@ -912,13 +1475,58 @@ export function NotesPage() {
                 </div>
               </div>
 
-              <div className="flex-1">
-                <MarkdownEditor
-                  label="内容（Markdown / Mermaid 対応）"
-                  value={draftContent}
-                  onChange={setDraftContent}
-                  rows={15}
-                />
+              <div className="flex flex-1 flex-col gap-4 lg:flex-row lg:items-start">
+                <div className="min-w-0 flex-1">
+                  <MarkdownEditor
+                    label="内容（Markdown / Mermaid 対応）"
+                    headerAction={
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <button
+                          type="button"
+                          aria-pressed={activeHelpTab === "shortcuts"}
+                          onClick={() =>
+                            setActiveHelpTab((prev) => (prev === "shortcuts" ? null : "shortcuts"))
+                          }
+                          className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-blue-600 ${
+                            activeHelpTab === "shortcuts"
+                              ? "border-blue-300 bg-blue-50 text-blue-700"
+                              : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50 hover:text-slate-900"
+                          }`}
+                        >
+                          <Keyboard className="h-3.5 w-3.5" aria-hidden="true" />
+                          ショートカット
+                        </button>
+                        <button
+                          type="button"
+                          aria-pressed={activeHelpTab === "syntax"}
+                          onClick={() =>
+                            setActiveHelpTab((prev) => (prev === "syntax" ? null : "syntax"))
+                          }
+                          className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-blue-600 ${
+                            activeHelpTab === "syntax"
+                              ? "border-blue-300 bg-blue-50 text-blue-700"
+                              : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50 hover:text-slate-900"
+                          }`}
+                        >
+                          <BookOpen className="h-3.5 w-3.5" aria-hidden="true" />
+                          記法ヘルプ
+                        </button>
+                      </div>
+                    }
+                    value={draftContent}
+                    onChange={setDraftContent}
+                    rows={20}
+                    textareaClassName="min-h-[55vh] lg:min-h-[62vh] resize-y"
+                    previewClassName="min-h-[55vh] lg:min-h-[62vh]"
+                  />
+                </div>
+                {activeHelpTab && (
+                  <MarkdownHelpPanel
+                    activeTab={activeHelpTab}
+                    onSelectTab={setActiveHelpTab}
+                    onClose={() => setActiveHelpTab(null)}
+                  />
+                )}
               </div>
             </form>
           ) : loadingNote ? (
@@ -948,6 +1556,36 @@ export function NotesPage() {
                   <div className="flex flex-wrap items-center gap-2">
                     <button
                       type="button"
+                      aria-pressed={showToc}
+                      onClick={() => setShowToc((prev) => !prev)}
+                      className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors ${
+                        showToc
+                          ? "border-blue-300 bg-blue-50 text-blue-700"
+                          : "border-slate-300 bg-white text-slate-700 hover:bg-slate-50"
+                      }`}
+                    >
+                      <List className="h-3.5 w-3.5" aria-hidden="true" />
+                      目次
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => openNotePopout(selectedNote.id, "view")}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                      title="別ウィンドウで大きく表示する"
+                    >
+                      <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
+                      別ウィンドウ
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setShowHistoryModal(true)}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                    >
+                      <History className="h-3.5 w-3.5 text-blue-600" aria-hidden="true" />
+                      履歴 ({selectedNote.version_count ?? 0})
+                    </button>
+                    <button
+                      type="button"
                       onClick={startEditNote}
                       className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
                     >
@@ -973,9 +1611,10 @@ export function NotesPage() {
                 </div>
               </header>
 
-              <div className="flex-1 overflow-y-auto">
+              <div className="flex-1">
                 <MarkdownView
                   content={selectedNote.content}
+                  showToc={showToc}
                   emptyMessage="ノートの内容はまだ記述されていません。「編集」から記述できます。"
                 />
               </div>
@@ -998,8 +1637,24 @@ export function NotesPage() {
           )}
         </section>
       </div>
+      )}
 
-      {/* Folder Create / Edit Modal */}
+      {/* Note Version History Modal */}
+
+      {showHistoryModal && selectedNote && (
+        <NoteVersionHistoryModal
+          note={selectedNote}
+          onClose={() => setShowHistoryModal(false)}
+          onRestored={async (restored, versionNumber) => {
+            setSelectedNote(restored);
+            setSelectedNoteId(restored.id);
+            setMode("view");
+            setStatusMessage(`バージョン v${versionNumber} の内容に復元しました。`);
+            await loadTree();
+          }}
+        />
+      )}
+
       {folderModal && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4"

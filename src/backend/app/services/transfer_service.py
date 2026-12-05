@@ -13,18 +13,41 @@ from sqlalchemy.orm import Session
 from app.core.config import Settings
 from app.core.exceptions import AppError
 from app.models.comment import TaskComment, WorkItemComment
-from app.models.file import StoredFile, TaskAttachment, WorkItemAttachment
-from app.models.note import Note, NoteFolder
+from app.models.file import FileFolder, StoredFile, TaskAttachment, WorkItemAttachment
+from app.models.ledger import (
+    ChecklistItem,
+    ChecklistPhase,
+    CommentSourceType,
+    LessonCategory,
+    LessonLearned,
+    LessonType,
+    Retrospective,
+    RetrospectiveAction,
+    RetrospectiveCommentCheck,
+    RetrospectiveFramework,
+    Risk,
+    RiskLevel,
+    RiskStatus,
+)
+from app.models.note import Note, NoteFolder, NoteVersion
 from app.models.task import ArchiveState, Priority, Task, TaskStatus, utcnow
 from app.models.work_item import WorkItem
 from app.schemas.transfer import (
     ExportAttachmentRecord,
     ExportBundle,
+    ExportChecklistItemRecord,
     ExportCounts,
     ExportData,
+    ExportFileFolderRecord,
+    ExportLessonLearnedRecord,
     ExportManifest,
     ExportNoteFolderRecord,
     ExportNoteRecord,
+    ExportNoteVersionRecord,
+    ExportRetrospectiveActionRecord,
+    ExportRetrospectiveCommentCheckRecord,
+    ExportRetrospectiveRecord,
+    ExportRiskRecord,
     ExportStoredFileRecord,
     ExportTaskAttachmentRecord,
     ExportTaskCommentRecord,
@@ -36,8 +59,24 @@ from app.schemas.transfer import (
 )
 from app.services.file_service import compute_relative_storage_path, sanitize_filename
 
-SUPPORTED_FORMAT_VERSION = "1.8"
-ACCEPTED_FORMAT_VERSIONS = {"1.0", "1.1", "1.2", "1.3", "1.4", "1.5", "1.6", "1.7", "1.8"}
+SUPPORTED_FORMAT_VERSION = "2.4"
+ACCEPTED_FORMAT_VERSIONS = {
+    "1.0",
+    "1.1",
+    "1.2",
+    "1.3",
+    "1.4",
+    "1.5",
+    "1.6",
+    "1.7",
+    "1.8",
+    "1.9",
+    "2.0",
+    "2.1",
+    "2.2",
+    "2.3",
+    "2.4",
+}
 
 
 def build_export_bundle(db: Session, includes_files: bool) -> ExportBundle:
@@ -45,11 +84,23 @@ def build_export_bundle(db: Session, includes_files: bool) -> ExportBundle:
     work_items = db.scalars(select(WorkItem).order_by(WorkItem.id)).all()
     task_comments = db.scalars(select(TaskComment).order_by(TaskComment.id)).all()
     work_item_comments = db.scalars(select(WorkItemComment).order_by(WorkItemComment.id)).all()
+    file_folders = db.scalars(select(FileFolder).order_by(FileFolder.id)).all()
     stored_files = db.scalars(select(StoredFile).order_by(StoredFile.id)).all()
     attachments = db.scalars(select(WorkItemAttachment).order_by(WorkItemAttachment.id)).all()
     task_attachments = db.scalars(select(TaskAttachment).order_by(TaskAttachment.id)).all()
     note_folders = db.scalars(select(NoteFolder).order_by(NoteFolder.id)).all()
     notes = db.scalars(select(Note).order_by(Note.id)).all()
+    note_versions = db.scalars(select(NoteVersion).order_by(NoteVersion.id)).all()
+    retrospectives = db.scalars(select(Retrospective).order_by(Retrospective.id)).all()
+    retrospective_actions = db.scalars(
+        select(RetrospectiveAction).order_by(RetrospectiveAction.id)
+    ).all()
+    retrospective_comment_checks = db.scalars(
+        select(RetrospectiveCommentCheck).order_by(RetrospectiveCommentCheck.id)
+    ).all()
+    lessons_learned = db.scalars(select(LessonLearned).order_by(LessonLearned.id)).all()
+    risks = db.scalars(select(Risk).order_by(Risk.id)).all()
+    checklist_items = db.scalars(select(ChecklistItem).order_by(ChecklistItem.id)).all()
 
     data = ExportData(
         tasks=[
@@ -90,6 +141,7 @@ def build_export_bundle(db: Session, includes_files: bool) -> ExportBundle:
                 id=c.id,
                 task_id=c.task_id,
                 body=c.body,
+                tags=c.tags,
                 created_at=c.created_at,
                 updated_at=c.updated_at,
             )
@@ -100,19 +152,33 @@ def build_export_bundle(db: Session, includes_files: bool) -> ExportBundle:
                 id=c.id,
                 work_item_id=c.work_item_id,
                 body=c.body,
+                tags=c.tags,
                 created_at=c.created_at,
                 updated_at=c.updated_at,
             )
             for c in work_item_comments
         ],
+        file_folders=[
+            ExportFileFolderRecord(
+                id=ff.id,
+                parent_id=ff.parent_id,
+                name=ff.name,
+                deleted_at=ff.deleted_at,
+                created_at=ff.created_at,
+                updated_at=ff.updated_at,
+            )
+            for ff in file_folders
+        ],
         stored_files=[
             ExportStoredFileRecord(
                 id=f.id,
+                folder_id=f.folder_id,
                 sha256_hash=f.sha256_hash,
                 original_filename=f.original_filename,
                 description=f.description,
                 content_type=f.content_type,
                 file_size=f.file_size,
+                deleted_at=f.deleted_at,
                 created_at=f.created_at,
             )
             for f in stored_files
@@ -146,6 +212,7 @@ def build_export_bundle(db: Session, includes_files: bool) -> ExportBundle:
                 id=nf.id,
                 parent_id=nf.parent_id,
                 name=nf.name,
+                deleted_at=nf.deleted_at,
                 created_at=nf.created_at,
                 updated_at=nf.updated_at,
             )
@@ -157,10 +224,112 @@ def build_export_bundle(db: Session, includes_files: bool) -> ExportBundle:
                 folder_id=n.folder_id,
                 title=n.title,
                 content=n.content,
+                deleted_at=n.deleted_at,
                 created_at=n.created_at,
                 updated_at=n.updated_at,
             )
             for n in notes
+        ],
+        note_versions=[
+            ExportNoteVersionRecord(
+                id=nv.id,
+                note_id=nv.note_id,
+                version_number=nv.version_number,
+                title=nv.title,
+                content=nv.content,
+                created_at=nv.created_at,
+            )
+            for nv in note_versions
+        ],
+        retrospectives=[
+            ExportRetrospectiveRecord(
+                id=r.id,
+                task_id=r.task_id,
+                title=r.title,
+                framework=RetrospectiveFramework(r.framework),
+                content=r.content,
+                retrospective_date=r.retrospective_date,
+                created_at=r.created_at,
+                updated_at=r.updated_at,
+            )
+            for r in retrospectives
+        ],
+        retrospective_actions=[
+            ExportRetrospectiveActionRecord(
+                id=a.id,
+                retrospective_id=a.retrospective_id,
+                title=a.title,
+                description=a.description,
+                targets=a.targets,
+                lesson_registered=a.lesson_registered,
+                risk_registered=a.risk_registered,
+                checklist_registered=a.checklist_registered,
+                note_reflected=a.note_reflected,
+                is_completed=a.is_completed,
+                lesson_id=a.lesson_id,
+                risk_id=a.risk_id,
+                checklist_item_id=a.checklist_item_id,
+                created_at=a.created_at,
+                updated_at=a.updated_at,
+            )
+            for a in retrospective_actions
+        ],
+        retrospective_comment_checks=[
+            ExportRetrospectiveCommentCheckRecord(
+                id=chk.id,
+                retrospective_id=chk.retrospective_id,
+                comment_type=CommentSourceType(chk.comment_type),
+                comment_id=chk.comment_id,
+                created_at=chk.created_at,
+            )
+            for chk in retrospective_comment_checks
+        ],
+        lessons_learned=[
+            ExportLessonLearnedRecord(
+                id=ls.id,
+                task_id=ls.task_id,
+                retrospective_id=ls.retrospective_id,
+                title=ls.title,
+                category=LessonCategory(ls.category),
+                lesson_type=LessonType(ls.lesson_type),
+                situation=ls.situation,
+                root_cause=ls.root_cause,
+                countermeasure=ls.countermeasure,
+                created_at=ls.created_at,
+                updated_at=ls.updated_at,
+            )
+            for ls in lessons_learned
+        ],
+        risks=[
+            ExportRiskRecord(
+                id=rk.id,
+                task_id=rk.task_id,
+                title=rk.title,
+                description=rk.description,
+                probability=RiskLevel(rk.probability),
+                impact=RiskLevel(rk.impact),
+                status=RiskStatus(rk.status),
+                mitigation_plan=rk.mitigation_plan,
+                contingency_plan=rk.contingency_plan,
+                due_date=rk.due_date,
+                created_at=rk.created_at,
+                updated_at=rk.updated_at,
+            )
+            for rk in risks
+        ],
+        checklist_items=[
+            ExportChecklistItemRecord(
+                id=ci.id,
+                phase=ChecklistPhase(ci.phase),
+                title=ci.title,
+                description=ci.description,
+                task_id=ci.task_id,
+                retrospective_id=ci.retrospective_id,
+                sort_order=ci.sort_order,
+                created_at=ci.created_at,
+                updated_at=ci.updated_at,
+            )
+            for ci in checklist_items
         ],
     )
     manifest = ExportManifest(
@@ -173,11 +342,19 @@ def build_export_bundle(db: Session, includes_files: bool) -> ExportBundle:
             work_items=len(data.work_items),
             task_comments=len(data.task_comments),
             work_item_comments=len(data.work_item_comments),
+            file_folders=len(data.file_folders),
             stored_files=len(data.stored_files),
             work_item_attachments=len(data.work_item_attachments),
             task_attachments=len(data.task_attachments),
             note_folders=len(data.note_folders),
             notes=len(data.notes),
+            note_versions=len(data.note_versions),
+            retrospectives=len(data.retrospectives),
+            retrospective_actions=len(data.retrospective_actions),
+            retrospective_comment_checks=len(data.retrospective_comment_checks),
+            lessons_learned=len(data.lessons_learned),
+            risks=len(data.risks),
+            checklist_items=len(data.checklist_items),
         ),
     )
     return ExportBundle(manifest=manifest, data=data)
@@ -352,10 +529,31 @@ def _validate_bundle_integrity(
             )
         seen_task_att_pairs.add(t_pair)
 
+    # File folders cycle & reference checks
+    file_folder_map = {ff.id: ff for ff in data.file_folders}
+    if len(file_folder_map) != len(data.file_folders):
+        errors.append("ファイルフォルダIDが重複しています。")
+    for ff in data.file_folders:
+        if ff.parent_id is not None and ff.parent_id not in file_folder_map:
+            errors.append(
+                f"ファイルフォルダ {ff.id} の親フォルダ {ff.parent_id} が存在しません。"
+            )
+        visited_ff: set[int] = {ff.id}
+        curr_ff = ff.parent_id
+        while curr_ff is not None:
+            if curr_ff in visited_ff:
+                errors.append(f"ファイルフォルダ {ff.id} に親子関係の循環参照が検出されました。")
+                break
+            visited_ff.add(curr_ff)
+            parent_ff = file_folder_map.get(curr_ff)
+            curr_ff = parent_ff.parent_id if parent_ff else None
+
     existing_hashes = set(db.scalars(select(StoredFile.sha256_hash)).all())
     duplicate_files_count = 0
 
     for sf in data.stored_files:
+        if sf.folder_id is not None and sf.folder_id not in file_folder_map:
+            errors.append(f"ファイル {sf.id} の所属フォルダ {sf.folder_id} が存在しません。")
         if sf.sha256_hash in existing_hashes:
             duplicate_files_count += 1
         if sf.sha256_hash in file_blobs:
@@ -390,16 +588,77 @@ def _validate_bundle_integrity(
         if n.folder_id is not None and n.folder_id not in folder_map:
             errors.append(f"ノート {n.id} の所属フォルダ {n.folder_id} が存在しません。")
 
+    retro_ids = {r.id for r in data.retrospectives}
+    tc_ids = {tc.id for tc in data.task_comments}
+    wc_ids = {wc.id for wc in data.work_item_comments}
+    lesson_ids = {ls.id for ls in data.lessons_learned}
+    risk_ids = {rk.id for rk in data.risks}
+    checklist_ids = {ci.id for ci in data.checklist_items}
+    for r in data.retrospectives:
+        if r.task_id is not None and r.task_id not in task_map:
+            errors.append(f"振り返り {r.id} の対象タスク {r.task_id} が存在しません。")
+    for ls in data.lessons_learned:
+        if ls.task_id is not None and ls.task_id not in task_map:
+            errors.append(f"教訓 {ls.id} の対象タスク {ls.task_id} が存在しません。")
+        if ls.retrospective_id is not None and ls.retrospective_id not in retro_ids:
+            errors.append(f"教訓 {ls.id} の参照振り返り {ls.retrospective_id} が存在しません。")
+    for rk in data.risks:
+        if rk.task_id is not None and rk.task_id not in task_map:
+            errors.append(f"リスク {rk.id} の対象タスク {rk.task_id} が存在しません。")
+    for ci in data.checklist_items:
+        if ci.task_id is not None and ci.task_id not in task_map:
+            errors.append(f"チェックリスト {ci.id} の対象タスク {ci.task_id} が存在しません。")
+        if ci.retrospective_id is not None and ci.retrospective_id not in retro_ids:
+            errors.append(
+                f"チェックリスト {ci.id} の参照振り返り {ci.retrospective_id} が存在しません。"
+            )
+    for act in data.retrospective_actions:
+        if act.retrospective_id not in retro_ids:
+            errors.append(
+                f"アクション {act.id} の振り返り {act.retrospective_id} が存在しません。"
+            )
+        if act.lesson_id is not None and act.lesson_id not in lesson_ids:
+            errors.append(f"アクション {act.id} の参照教訓 {act.lesson_id} が存在しません。")
+        if act.risk_id is not None and act.risk_id not in risk_ids:
+            errors.append(f"アクション {act.id} の参照リスク {act.risk_id} が存在しません。")
+        if act.checklist_item_id is not None and act.checklist_item_id not in checklist_ids:
+            errors.append(
+                f"アクション {act.id} の参照チェックリスト {act.checklist_item_id} が存在しません。"
+            )
+    for chk in data.retrospective_comment_checks:
+        if chk.retrospective_id not in retro_ids:
+            errors.append(
+                f"コメントチェック {chk.id} の振り返り {chk.retrospective_id} が存在しません。"
+            )
+        if chk.comment_type == CommentSourceType.TASK_COMMENT and chk.comment_id not in tc_ids:
+            errors.append(
+                f"コメントチェック {chk.id} のタスクコメント {chk.comment_id} が存在しません。"
+            )
+        if (
+            chk.comment_type == CommentSourceType.WORK_ITEM_COMMENT
+            and chk.comment_id not in wc_ids
+        ):
+            errors.append(
+                f"コメントチェック {chk.id} の作業項目コメント {chk.comment_id} が存在しません。"
+            )
+
     counts = ExportCounts(
         tasks=len(data.tasks),
         work_items=len(data.work_items),
         task_comments=len(data.task_comments),
         work_item_comments=len(data.work_item_comments),
+        file_folders=len(data.file_folders),
         stored_files=len(data.stored_files),
         work_item_attachments=len(data.work_item_attachments),
         task_attachments=len(data.task_attachments),
         note_folders=len(data.note_folders),
         notes=len(data.notes),
+        retrospectives=len(data.retrospectives),
+        retrospective_actions=len(data.retrospective_actions),
+        retrospective_comment_checks=len(data.retrospective_comment_checks),
+        lessons_learned=len(data.lessons_learned),
+        risks=len(data.risks),
+        checklist_items=len(data.checklist_items),
     )
 
     return ImportValidationResult(
@@ -453,6 +712,12 @@ def execute_import_bytes(
                 if sf_old.sha256_hash not in incoming_hashes:
                     old_orphan_paths.append(settings.upload_dir / sf_old.stored_path)
 
+            db.execute(delete(RetrospectiveAction))
+            db.execute(delete(RetrospectiveCommentCheck))
+            db.execute(delete(ChecklistItem))
+            db.execute(delete(Risk))
+            db.execute(delete(LessonLearned))
+            db.execute(delete(Retrospective))
             db.execute(delete(WorkItemAttachment))
             db.execute(delete(TaskAttachment))
             db.execute(delete(WorkItemComment))
@@ -460,6 +725,8 @@ def execute_import_bytes(
             db.execute(delete(WorkItem))
             db.execute(delete(Task))
             db.execute(delete(StoredFile))
+            db.execute(delete(FileFolder))
+            db.execute(delete(NoteVersion))
             db.execute(delete(Note))
             db.execute(delete(NoteFolder))
             db.flush()
@@ -513,28 +780,57 @@ def execute_import_bytes(
             wi_id_map[w.id] = wi.id
 
         # 3. Comments
+        tc_id_map: dict[int, int] = {}
         for tc in data.task_comments:
             now = utcnow()
-            db.add(
-                TaskComment(
-                    task_id=task_id_map[tc.task_id],
-                    body=tc.body,
-                    created_at=tc.created_at or now,
-                    updated_at=tc.updated_at or now,
-                )
+            model_tc = TaskComment(
+                task_id=task_id_map[tc.task_id],
+                body=tc.body,
+                created_at=tc.created_at or now,
+                updated_at=tc.updated_at or now,
             )
+            model_tc.tags = tc.tags
+            db.add(model_tc)
+            db.flush()
+            tc_id_map[tc.id] = model_tc.id
+
+        wc_id_map: dict[int, int] = {}
         for wc in data.work_item_comments:
             now = utcnow()
-            db.add(
-                WorkItemComment(
-                    work_item_id=wi_id_map[wc.work_item_id],
-                    body=wc.body,
-                    created_at=wc.created_at or now,
-                    updated_at=wc.updated_at or now,
-                )
+            model_wc = WorkItemComment(
+                work_item_id=wi_id_map[wc.work_item_id],
+                body=wc.body,
+                created_at=wc.created_at or now,
+                updated_at=wc.updated_at or now,
             )
+            model_wc.tags = wc.tags
+            db.add(model_wc)
+            db.flush()
+            wc_id_map[wc.id] = model_wc.id
 
-        # 4. Stored files (deduplicate by sha256_hash, never overwrite existing disk file)
+        # 4. File folders & stored files
+        ff_id_map: dict[int, int] = {}
+        new_file_folders: dict[int, FileFolder] = {}
+        for ff in data.file_folders:
+            now = utcnow()
+            model_ff = FileFolder(
+                parent_id=None,
+                name=ff.name,
+                deleted_at=ff.deleted_at,
+                created_at=ff.created_at or now,
+                updated_at=ff.updated_at or now,
+            )
+            db.add(model_ff)
+            db.flush()
+            ff_id_map[ff.id] = model_ff.id
+            new_file_folders[ff.id] = model_ff
+
+        for ff in data.file_folders:
+            if ff.parent_id is not None:
+                new_file_folders[ff.id].parent_id = ff_id_map[ff.parent_id]
+        db.flush()
+
+        # Stored files (deduplicate by sha256_hash, never overwrite existing disk file)
         file_id_map: dict[int, int] = {}
         existing_by_hash = {sf.sha256_hash: sf for sf in db.scalars(select(StoredFile)).all()}
         for sf in data.stored_files:
@@ -551,12 +847,14 @@ def execute_import_bytes(
                 newly_written_paths.append(phys_path)
 
             model_sf = StoredFile(
+                folder_id=ff_id_map[sf.folder_id] if sf.folder_id is not None else None,
                 sha256_hash=sf.sha256_hash,
                 stored_path=rel_path,
                 original_filename=sanitize_filename(sf.original_filename),
                 description=sf.description,
                 content_type=sf.content_type,
                 file_size=sf.file_size,
+                deleted_at=sf.deleted_at,
                 created_at=sf.created_at or utcnow(),
             )
             db.add(model_sf)
@@ -598,6 +896,7 @@ def execute_import_bytes(
             model_nf = NoteFolder(
                 parent_id=None,
                 name=nf.name,
+                deleted_at=nf.deleted_at,
                 created_at=nf.created_at or now,
                 updated_at=nf.updated_at or now,
             )
@@ -611,15 +910,158 @@ def execute_import_bytes(
                 new_folders[nf.id].parent_id = nf_id_map[nf.parent_id]
         db.flush()
 
+        note_id_map: dict[int, int] = {}
         for n in data.notes:
             now = utcnow()
+            model_n = Note(
+                folder_id=nf_id_map[n.folder_id] if n.folder_id is not None else None,
+                title=n.title,
+                content=n.content,
+                deleted_at=n.deleted_at,
+                created_at=n.created_at or now,
+                updated_at=n.updated_at or now,
+            )
+            db.add(model_n)
+            db.flush()
+            note_id_map[n.id] = model_n.id
+
+        for nv in data.note_versions:
+            if nv.note_id not in note_id_map:
+                continue
             db.add(
-                Note(
-                    folder_id=nf_id_map[n.folder_id] if n.folder_id is not None else None,
-                    title=n.title,
-                    content=n.content,
-                    created_at=n.created_at or now,
-                    updated_at=n.updated_at or now,
+                NoteVersion(
+                    note_id=note_id_map[nv.note_id],
+                    version_number=nv.version_number,
+                    title=nv.title,
+                    content=nv.content,
+                    created_at=nv.created_at or utcnow(),
+                )
+            )
+
+        # 7. Ledgers (retrospectives, lessons learned, risks, checklists, actions, checks)
+        retro_id_map: dict[int, int] = {}
+        used_retro_task_ids: set[int] = set()
+        for r in data.retrospectives:
+            now = utcnow()
+            mapped_task_id = task_id_map[r.task_id] if r.task_id is not None else None
+            if mapped_task_id is not None and mapped_task_id in used_retro_task_ids:
+                mapped_task_id = None
+            if mapped_task_id is not None:
+                used_retro_task_ids.add(mapped_task_id)
+            model_retro = Retrospective(
+                task_id=mapped_task_id,
+                title=r.title,
+                framework=r.framework.value,
+                content=r.content,
+                retrospective_date=r.retrospective_date,
+                created_at=r.created_at or now,
+                updated_at=r.updated_at or now,
+            )
+            db.add(model_retro)
+            db.flush()
+            retro_id_map[r.id] = model_retro.id
+
+        lesson_id_map: dict[int, int] = {}
+        for ls in data.lessons_learned:
+            now = utcnow()
+            model_ls = LessonLearned(
+                task_id=task_id_map[ls.task_id] if ls.task_id is not None else None,
+                retrospective_id=(
+                    retro_id_map[ls.retrospective_id]
+                    if ls.retrospective_id is not None
+                    else None
+                ),
+                title=ls.title,
+                category=ls.category.value,
+                lesson_type=ls.lesson_type.value,
+                situation=ls.situation,
+                root_cause=ls.root_cause,
+                countermeasure=ls.countermeasure,
+                created_at=ls.created_at or now,
+                updated_at=ls.updated_at or now,
+            )
+            db.add(model_ls)
+            db.flush()
+            lesson_id_map[ls.id] = model_ls.id
+
+        risk_id_map: dict[int, int] = {}
+        for rk in data.risks:
+            now = utcnow()
+            model_rk = Risk(
+                task_id=task_id_map[rk.task_id] if rk.task_id is not None else None,
+                title=rk.title,
+                description=rk.description,
+                probability=rk.probability.value,
+                impact=rk.impact.value,
+                status=rk.status.value,
+                mitigation_plan=rk.mitigation_plan,
+                contingency_plan=rk.contingency_plan,
+                due_date=rk.due_date,
+                created_at=rk.created_at or now,
+                updated_at=rk.updated_at or now,
+            )
+            db.add(model_rk)
+            db.flush()
+            risk_id_map[rk.id] = model_rk.id
+
+        checklist_id_map: dict[int, int] = {}
+        for ci in data.checklist_items:
+            now = utcnow()
+            model_ci = ChecklistItem(
+                phase=ci.phase.value,
+                title=ci.title,
+                description=ci.description,
+                task_id=task_id_map[ci.task_id] if ci.task_id is not None else None,
+                retrospective_id=(
+                    retro_id_map[ci.retrospective_id]
+                    if ci.retrospective_id is not None
+                    else None
+                ),
+                sort_order=ci.sort_order,
+                created_at=ci.created_at or now,
+                updated_at=ci.updated_at or now,
+            )
+            db.add(model_ci)
+            db.flush()
+            checklist_id_map[ci.id] = model_ci.id
+
+        for act in data.retrospective_actions:
+            now = utcnow()
+            model_act = RetrospectiveAction(
+                retrospective_id=retro_id_map[act.retrospective_id],
+                title=act.title,
+                description=act.description,
+                lesson_registered=act.lesson_registered,
+                risk_registered=act.risk_registered,
+                checklist_registered=act.checklist_registered,
+                note_reflected=act.note_reflected,
+                is_completed=act.is_completed,
+                lesson_id=lesson_id_map[act.lesson_id] if act.lesson_id is not None else None,
+                risk_id=risk_id_map[act.risk_id] if act.risk_id is not None else None,
+                checklist_item_id=(
+                    checklist_id_map[act.checklist_item_id]
+                    if act.checklist_item_id is not None
+                    else None
+                ),
+                created_at=act.created_at or now,
+                updated_at=act.updated_at or now,
+            )
+            model_act.targets = act.targets
+            db.add(model_act)
+
+        for chk in data.retrospective_comment_checks:
+            now = utcnow()
+            mapped_comment_id = (
+                tc_id_map[chk.comment_id]
+                if chk.comment_type == CommentSourceType.TASK_COMMENT
+                else wc_id_map[chk.comment_id]
+            )
+            db.add(
+                RetrospectiveCommentCheck(
+                    retrospective_id=retro_id_map[chk.retrospective_id],
+                    comment_type=chk.comment_type.value,
+                    comment_id=mapped_comment_id,
+                    created_at=chk.created_at or now,
                 )
             )
 
