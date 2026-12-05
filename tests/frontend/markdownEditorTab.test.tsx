@@ -2,7 +2,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { MarkdownEditor } from "../../src/frontend/src/components/MarkdownEditor";
-import { MarkdownShortcutsModal } from "../../src/frontend/src/components/MarkdownShortcutsModal";
+import { MarkdownHelpPanel } from "../../src/frontend/src/components/MarkdownHelpPanel";
 import {
   applyMarkdownTabIndent,
   getCurrentLineForCopy,
@@ -383,7 +383,7 @@ describe("MarkdownEditor Tab key integration", () => {
     expect(textarea.selectionEnd).toBe(11);
   });
 
-  it("renders optional headerAction & textareaClassName and opens MarkdownShortcutsModal", () => {
+  it("renders optional headerAction & textareaClassName alongside MarkdownHelpPanel", () => {
     let closed = false;
     act(() => {
       root.render(
@@ -392,22 +392,29 @@ describe("MarkdownEditor Tab key integration", () => {
             label="本文"
             value=""
             onChange={() => {}}
-            headerAction={<button type="button">ショートカット一覧</button>}
+            headerAction={<button type="button">ショートカット</button>}
             textareaClassName="min-h-[55vh]"
           />
-          <MarkdownShortcutsModal isOpen onClose={() => { closed = true; }} />
+          <MarkdownHelpPanel
+            activeTab="shortcuts"
+            onSelectTab={() => {}}
+            onClose={() => {
+              closed = true;
+            }}
+          />
         </div>,
       );
     });
 
     const textarea = container.querySelector("textarea")!;
     expect(textarea.className).toContain("min-h-[55vh]");
-    expect(container.textContent).toContain("ショートカット一覧");
-    expect(container.textContent).toContain("Markdown 編集ショートカット（簡易マニュアル）");
+    expect(container.textContent).toContain("ショートカット");
     expect(container.textContent).toContain("**text**");
     expect(container.textContent).toContain("~~text~~");
 
-    const closeBtn = container.querySelector<HTMLButtonElement>('button[aria-label="閉じる"]');
+    const closeBtn = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="ヘルプを閉じる"]',
+    );
     expect(closeBtn).not.toBeNull();
     act(() => {
       closeBtn!.click();

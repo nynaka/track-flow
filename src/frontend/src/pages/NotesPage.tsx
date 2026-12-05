@@ -1,4 +1,5 @@
 import {
+  BookOpen,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
@@ -23,7 +24,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { api, ApiError } from "../api/client";
 import { MarkdownEditor } from "../components/MarkdownEditor";
-import { MarkdownShortcutsModal } from "../components/MarkdownShortcutsModal";
+import { MarkdownHelpPanel, type MarkdownHelpTab } from "../components/MarkdownHelpPanel";
 import { MarkdownView } from "../components/MarkdownView";
 import { NoteVersionHistoryModal } from "../components/NoteVersionHistoryModal";
 import type {
@@ -132,7 +133,7 @@ export function NotesPage() {
   const [noteCandidates, setNoteCandidates] = useState<RetrospectiveAction[]>([]);
   const [showCandidates, setShowCandidates] = useState(true);
   const [showHistoryModal, setShowHistoryModal] = useState(false);
-  const [showShortcutsModal, setShowShortcutsModal] = useState(false);
+  const [activeHelpTab, setActiveHelpTab] = useState<MarkdownHelpTab | null>(null);
 
   // Trash tab state
   const [activeTab, setActiveTab] = useState<"notes" | "trash">("notes");
@@ -323,6 +324,7 @@ export function NotesPage() {
     setDraftTitle("");
     setDraftContent("");
     setDraftFolderId(folderId !== null ? String(folderId) : "");
+    setActiveHelpTab(null);
     setMode("create");
     if (folderId !== null) {
       setCollapsed((prev) => {
@@ -339,6 +341,7 @@ export function NotesPage() {
     setDraftTitle(selectedNote.title);
     setDraftContent(selectedNote.content);
     setDraftFolderId(selectedNote.folder_id !== null ? String(selectedNote.folder_id) : "");
+    setActiveHelpTab(null);
     setMode("edit");
   };
 
@@ -1432,25 +1435,58 @@ export function NotesPage() {
                 </div>
               </div>
 
-              <div className="flex-1">
-                <MarkdownEditor
-                  label="内容（Markdown / Mermaid 対応）"
-                  headerAction={
-                    <button
-                      type="button"
-                      onClick={() => setShowShortcutsModal(true)}
-                      className="inline-flex items-center gap-1 text-xs font-medium text-blue-700 hover:text-blue-800 hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600"
-                    >
-                      <Keyboard className="h-3.5 w-3.5" aria-hidden="true" />
-                      ショートカット一覧
-                    </button>
-                  }
-                  value={draftContent}
-                  onChange={setDraftContent}
-                  rows={20}
-                  textareaClassName="min-h-[55vh] lg:min-h-[62vh] resize-y"
-                  previewClassName="min-h-[55vh] lg:min-h-[62vh]"
-                />
+              <div className="flex flex-1 flex-col gap-4 lg:flex-row lg:items-start">
+                <div className="min-w-0 flex-1">
+                  <MarkdownEditor
+                    label="内容（Markdown / Mermaid 対応）"
+                    headerAction={
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <button
+                          type="button"
+                          aria-pressed={activeHelpTab === "shortcuts"}
+                          onClick={() =>
+                            setActiveHelpTab((prev) => (prev === "shortcuts" ? null : "shortcuts"))
+                          }
+                          className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-blue-600 ${
+                            activeHelpTab === "shortcuts"
+                              ? "border-blue-300 bg-blue-50 text-blue-700"
+                              : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50 hover:text-slate-900"
+                          }`}
+                        >
+                          <Keyboard className="h-3.5 w-3.5" aria-hidden="true" />
+                          ショートカット
+                        </button>
+                        <button
+                          type="button"
+                          aria-pressed={activeHelpTab === "syntax"}
+                          onClick={() =>
+                            setActiveHelpTab((prev) => (prev === "syntax" ? null : "syntax"))
+                          }
+                          className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-blue-600 ${
+                            activeHelpTab === "syntax"
+                              ? "border-blue-300 bg-blue-50 text-blue-700"
+                              : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50 hover:text-slate-900"
+                          }`}
+                        >
+                          <BookOpen className="h-3.5 w-3.5" aria-hidden="true" />
+                          記法ヘルプ
+                        </button>
+                      </div>
+                    }
+                    value={draftContent}
+                    onChange={setDraftContent}
+                    rows={20}
+                    textareaClassName="min-h-[55vh] lg:min-h-[62vh] resize-y"
+                    previewClassName="min-h-[55vh] lg:min-h-[62vh]"
+                  />
+                </div>
+                {activeHelpTab && (
+                  <MarkdownHelpPanel
+                    activeTab={activeHelpTab}
+                    onSelectTab={setActiveHelpTab}
+                    onClose={() => setActiveHelpTab(null)}
+                  />
+                )}
               </div>
             </form>
           ) : loadingNote ? (
@@ -1540,11 +1576,7 @@ export function NotesPage() {
       </div>
       )}
 
-      {/* Folder Create / Edit Modal */}
-      <MarkdownShortcutsModal
-        isOpen={showShortcutsModal}
-        onClose={() => setShowShortcutsModal(false)}
-      />
+      {/* Note Version History Modal */}
 
       {showHistoryModal && selectedNote && (
         <NoteVersionHistoryModal
