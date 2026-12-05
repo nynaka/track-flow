@@ -97,3 +97,120 @@ export function getCurrentLineForCopy(value: string, cursorPos: number): string 
   const lineEnd = lineEndIdx === -1 ? value.length : lineEndIdx;
   return `${value.slice(lineStart, lineEnd)}\n`;
 }
+
+export type MarkdownInlineMarker = "**" | "*" | "~~" | "`";
+
+function isOuterWrapped(
+  value: string,
+  start: number,
+  end: number,
+  marker: MarkdownInlineMarker,
+): boolean {
+  const len = marker.length;
+  if (start < len || value.length - end < len) return false;
+  if (value.slice(start - len, start) !== marker || value.slice(end, end + len) !== marker) {
+    return false;
+  }
+  if (marker === "*") {
+    const before2 = start >= 2 ? value.slice(start - 2, start) : "";
+    const after2 = end + 2 <= value.length ? value.slice(end, end + 2) : "";
+    if (before2 === "**" && after2 === "**") {
+      const before3 = start >= 3 ? value.slice(start - 3, start) : "";
+      const after3 = end + 3 <= value.length ? value.slice(end, end + 3) : "";
+      return before3 === "***" && after3 === "***";
+    }
+  }
+  return true;
+}
+
+function isInnerWrapped(selected: string, marker: MarkdownInlineMarker): boolean {
+  const len = marker.length;
+  if (selected.length < len * 2) return false;
+  if (!selected.startsWith(marker) || !selected.endsWith(marker)) return false;
+  if (marker === "*") {
+    if (selected.startsWith("**") && selected.endsWith("**")) {
+      return selected.length >= 6 && selected.startsWith("***") && selected.endsWith("***");
+    }
+  }
+  return true;
+}
+
+export function toggleMarkdownInlineFormat(
+  value: string,
+  selectionStart: number,
+  selectionEnd: number,
+  marker: MarkdownInlineMarker,
+): TabIndentResult {
+  const start = Math.max(0, Math.min(selectionStart, value.length));
+  const end = Math.max(start, Math.min(selectionEnd, value.length));
+  const len = marker.length;
+
+  // Case 1: markers are immediately outside the selection -> unwrap
+  if (isOuterWrapped(value, start, end, marker)) {
+    const nextValue =
+      value.slice(0, start - len) + value.slice(start, end) + value.slice(end + len);
+    return {
+      value: nextValue,
+      selectionStart: start - len,
+      selectionEnd: end - len,
+    };
+  }
+
+  // Case 2: selection itself starts & ends with markers -> unwrap
+  const selected = value.slice(start, end);
+  if (start < end && isInnerWrapped(selected, marker)) {
+    const inner = selected.slice(len, selected.length - len);
+    const nextValue = value.slice(0, start) + inner + value.slice(end);
+    return {
+      value: nextValue,
+      selectionStart: start,
+      selectionEnd: start + inner.length,
+    };
+  }
+
+  // Case 3: wrap selection (or insert empty pair with cursor in the middle)
+  const wrapped = `${marker}${selected}${marker}`;
+  const nextValue = value.slice(0, start) + wrapped + value.slice(end);
+  return {
+    value: nextValue,
+    selectionStart: start + len,
+    selectionEnd: end + len,
+  };
+}
+
+export function insertMarkdownLink(
+  value: string,
+  selectionStart: number,
+  selectionEnd: number,
+): TabIndentResult {
+  const start = Math.max(0, Math.min(selectionStart, value.length));
+  const end = Math.max(start, Math.min(selectionEnd, value.length));
+  const selected = value.slice(start, end);
+
+  if (start === end) {
+    const snippet = "[](url)";
+    return {
+      value: value.slice(0, start) + snippet + value.slice(end),
+      selectionStart: start + 1,
+      selectionEnd: start + 1,
+    };
+  }
+
+  if (/^https?:\/\//i.test(selected.trim())) {
+    const url = selected.trim();
+    const snippet = `[](${url})`;
+    return {
+      value: value.slice(0, start) + snippet + value.slice(end),
+      selectionStart: start + 1,
+      selectionEnd: start + 1,
+    };
+  }
+
+  const snippet = `[${selected}](url)`;
+  const urlStart = start + selected.length + 3;
+  return {
+    value: value.slice(0, start) + snippet + value.slice(end),
+    selectionStart: urlStart,
+    selectionEnd: urlStart + 3,
+  };
+}

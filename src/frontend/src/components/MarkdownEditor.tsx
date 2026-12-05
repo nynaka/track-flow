@@ -1,6 +1,12 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import { copyTextToClipboard } from "../utils/clipboard";
-import { applyMarkdownTabIndent, getCurrentLineForCopy } from "../utils/markdownIndent";
+import {
+  applyMarkdownTabIndent,
+  getCurrentLineForCopy,
+  insertMarkdownLink,
+  toggleMarkdownInlineFormat,
+  type TabIndentResult,
+} from "../utils/markdownIndent";
 import { MarkdownView } from "./MarkdownView";
 
 export type MarkdownEditorMode = "write" | "preview" | "split";
@@ -45,18 +51,7 @@ export function MarkdownEditor({
     }
   }, [value]);
 
-  const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
-    if (e.key !== "Tab" || e.nativeEvent.isComposing || e.keyCode === 229) {
-      return;
-    }
-    e.preventDefault();
-    const el = e.currentTarget;
-    const result = applyMarkdownTabIndent(
-      value,
-      el.selectionStart,
-      el.selectionEnd,
-      e.shiftKey,
-    );
+  const applyEditResult = (el: HTMLTextAreaElement, result: TabIndentResult) => {
     if (result.value === value) {
       el.setSelectionRange(result.selectionStart, result.selectionEnd);
       return;
@@ -66,6 +61,62 @@ export function MarkdownEditor({
       end: result.selectionEnd,
     };
     onChange(result.value);
+  };
+
+  const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    if (e.nativeEvent.isComposing || e.keyCode === 229) {
+      return;
+    }
+    const el = e.currentTarget;
+
+    if (e.key === "Tab") {
+      e.preventDefault();
+      applyEditResult(
+        el,
+        applyMarkdownTabIndent(value, el.selectionStart, el.selectionEnd, e.shiftKey),
+      );
+      return;
+    }
+
+    const mod = e.ctrlKey || e.metaKey;
+    const key = e.key.toLowerCase();
+
+    // Alt+S (VS Code-style) or Ctrl/Cmd+Shift+S -> strikethrough
+    if ((e.altKey && !mod && key === "s") || (mod && e.shiftKey && !e.altKey && key === "s")) {
+      e.preventDefault();
+      applyEditResult(
+        el,
+        toggleMarkdownInlineFormat(value, el.selectionStart, el.selectionEnd, "~~"),
+      );
+      return;
+    }
+
+    if (!mod || e.altKey || e.shiftKey) {
+      return;
+    }
+
+    if (key === "b") {
+      e.preventDefault();
+      applyEditResult(
+        el,
+        toggleMarkdownInlineFormat(value, el.selectionStart, el.selectionEnd, "**"),
+      );
+    } else if (key === "i") {
+      e.preventDefault();
+      applyEditResult(
+        el,
+        toggleMarkdownInlineFormat(value, el.selectionStart, el.selectionEnd, "*"),
+      );
+    } else if (key === "e" || e.key === "`") {
+      e.preventDefault();
+      applyEditResult(
+        el,
+        toggleMarkdownInlineFormat(value, el.selectionStart, el.selectionEnd, "`"),
+      );
+    } else if (key === "k") {
+      e.preventDefault();
+      applyEditResult(el, insertMarkdownLink(value, el.selectionStart, el.selectionEnd));
+    }
   };
 
   const handleCopy = (e: React.ClipboardEvent<HTMLTextAreaElement>) => {

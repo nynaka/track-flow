@@ -5,6 +5,8 @@ import { MarkdownEditor } from "../../src/frontend/src/components/MarkdownEditor
 import {
   applyMarkdownTabIndent,
   getCurrentLineForCopy,
+  insertMarkdownLink,
+  toggleMarkdownInlineFormat,
 } from "../../src/frontend/src/utils/markdownIndent";
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT =
@@ -228,5 +230,155 @@ describe("MarkdownEditor Tab key integration", () => {
       textarea!.dispatchEvent(copyWithSelection);
     });
     expect(copyWithSelection.defaultPrevented).toBe(false);
+  });
+
+  it("toggles bold, italic, strikethrough, inline code, and inserts links", () => {
+    // Bold wrap & toggle unwrap
+    const b1 = toggleMarkdownInlineFormat("hello world", 6, 11, "**");
+    expect(b1).toEqual({ value: "hello **world**", selectionStart: 8, selectionEnd: 13 });
+    const b2 = toggleMarkdownInlineFormat(b1.value, b1.selectionStart, b1.selectionEnd, "**");
+    expect(b2).toEqual({ value: "hello world", selectionStart: 6, selectionEnd: 11 });
+
+    // Bold with no selection places cursor in middle
+    expect(toggleMarkdownInlineFormat("hello ", 6, 6, "**")).toEqual({
+      value: "hello ****",
+      selectionStart: 8,
+      selectionEnd: 8,
+    });
+
+    // Italic on already-bold text wraps to ***...*** and toggles back to **...**
+    const bi = toggleMarkdownInlineFormat("hello **world**", 8, 13, "*");
+    expect(bi).toEqual({ value: "hello ***world***", selectionStart: 9, selectionEnd: 14 });
+    const biBack = toggleMarkdownInlineFormat(bi.value, bi.selectionStart, bi.selectionEnd, "*");
+    expect(biBack).toEqual({ value: "hello **world**", selectionStart: 8, selectionEnd: 13 });
+
+    // Strikethrough & inline code
+    expect(toggleMarkdownInlineFormat("todo", 0, 4, "~~")).toEqual({
+      value: "~~todo~~",
+      selectionStart: 2,
+      selectionEnd: 6,
+    });
+    expect(toggleMarkdownInlineFormat("code", 0, 4, "`")).toEqual({
+      value: "`code`",
+      selectionStart: 1,
+      selectionEnd: 5,
+    });
+
+    // Link insertion: selected text -> [text](url) with url selected
+    expect(insertMarkdownLink("see docs", 4, 8)).toEqual({
+      value: "see [docs](url)",
+      selectionStart: 11,
+      selectionEnd: 14,
+    });
+    // Link insertion: no selection -> [](url) with cursor inside []
+    expect(insertMarkdownLink("see ", 4, 4)).toEqual({
+      value: "see [](url)",
+      selectionStart: 5,
+      selectionEnd: 5,
+    });
+    // Link insertion: selected URL -> [](https://...) with cursor inside []
+    expect(insertMarkdownLink("https://example.com", 0, 19)).toEqual({
+      value: "[](https://example.com)",
+      selectionStart: 1,
+      selectionEnd: 1,
+    });
+  });
+
+  it("handles Ctrl+B, Ctrl+I, Ctrl+Shift+S, Ctrl+E, and Ctrl+K inside MarkdownEditor", () => {
+    let current = "hello";
+    const renderEditor = () => {
+      act(() => {
+        root.render(
+          <MarkdownEditor
+            value={current}
+            onChange={(next) => {
+              current = next;
+              renderEditor();
+            }}
+          />,
+        );
+      });
+    };
+
+    renderEditor();
+    const textarea = container.querySelector("textarea")!;
+
+    // Ctrl+B -> **hello**
+    textarea.setSelectionRange(0, 5);
+    const ctrlB = new KeyboardEvent("keydown", {
+      key: "b",
+      ctrlKey: true,
+      bubbles: true,
+      cancelable: true,
+    });
+    act(() => {
+      textarea.dispatchEvent(ctrlB);
+    });
+    expect(ctrlB.defaultPrevented).toBe(true);
+    expect(current).toBe("**hello**");
+
+    // Ctrl+I -> ***hello***
+    const ctrlI = new KeyboardEvent("keydown", {
+      key: "i",
+      ctrlKey: true,
+      bubbles: true,
+      cancelable: true,
+    });
+    act(() => {
+      textarea.dispatchEvent(ctrlI);
+    });
+    expect(ctrlI.defaultPrevented).toBe(true);
+    expect(current).toBe("***hello***");
+
+    // Ctrl+Shift+S on fresh text -> ~~hello~~
+    current = "hello";
+    renderEditor();
+    textarea.setSelectionRange(0, 5);
+    act(() => {
+      textarea.dispatchEvent(
+        new KeyboardEvent("keydown", {
+          key: "S",
+          ctrlKey: true,
+          shiftKey: true,
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+    });
+    expect(current).toBe("~~hello~~");
+
+    // Ctrl+E on fresh text -> `hello`
+    current = "hello";
+    renderEditor();
+    textarea.setSelectionRange(0, 5);
+    act(() => {
+      textarea.dispatchEvent(
+        new KeyboardEvent("keydown", {
+          key: "e",
+          ctrlKey: true,
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+    });
+    expect(current).toBe("`hello`");
+
+    // Ctrl+K on fresh text -> [hello](url) with url selected
+    current = "hello";
+    renderEditor();
+    textarea.setSelectionRange(0, 5);
+    act(() => {
+      textarea.dispatchEvent(
+        new KeyboardEvent("keydown", {
+          key: "k",
+          ctrlKey: true,
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+    });
+    expect(current).toBe("[hello](url)");
+    expect(textarea.selectionStart).toBe(8);
+    expect(textarea.selectionEnd).toBe(11);
   });
 });
