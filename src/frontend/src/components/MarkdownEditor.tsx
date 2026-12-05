@@ -1,5 +1,6 @@
 import { useLayoutEffect, useRef, useState } from "react";
-import { applyMarkdownTabIndent } from "../utils/markdownIndent";
+import { copyTextToClipboard } from "../utils/clipboard";
+import { applyMarkdownTabIndent, getCurrentLineForCopy } from "../utils/markdownIndent";
 import { MarkdownView } from "./MarkdownView";
 
 export type MarkdownEditorMode = "write" | "preview" | "split";
@@ -67,6 +68,20 @@ export function MarkdownEditor({
     onChange(result.value);
   };
 
+  const handleCopy = (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
+    const el = e.currentTarget;
+    if (el.selectionStart !== el.selectionEnd) {
+      return;
+    }
+    const lineWithNewline = getCurrentLineForCopy(value, el.selectionStart);
+    e.preventDefault();
+    if (e.clipboardData) {
+      e.clipboardData.setData("text/plain", lineWithNewline);
+    } else {
+      void copyTextToClipboard(lineWithNewline);
+    }
+  };
+
   const tabBtn = (target: MarkdownEditorMode) => (
     <button
       key={target}
@@ -98,6 +113,7 @@ export function MarkdownEditor({
             value={value}
             onChange={(e) => onChange(e.target.value)}
             onKeyDown={handleKeyDown}
+            onCopy={handleCopy}
             rows={rows}
             placeholder={placeholder}
             className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-sm text-slate-900 shadow-xs focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500/20"

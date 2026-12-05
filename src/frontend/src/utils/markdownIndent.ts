@@ -89,3 +89,11 @@ export function applyMarkdownTabIndent(
     selectionEnd: nextEnd,
   };
 }
+
+export function getCurrentLineForCopy(value: string, cursorPos: number): string {
+  const pos = Math.max(0, Math.min(cursorPos, value.length));
+  const lineStart = value.lastIndexOf("\n", pos - 1) + 1;
+  const lineEndIdx = value.indexOf("\n", pos);
+  const lineEnd = lineEndIdx === -1 ? value.length : lineEndIdx;
+  return `${value.slice(lineStart, lineEnd)}\n`;
+}

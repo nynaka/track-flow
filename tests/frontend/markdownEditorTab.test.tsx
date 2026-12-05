@@ -2,7 +2,10 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { MarkdownEditor } from "../../src/frontend/src/components/MarkdownEditor";
-import { applyMarkdownTabIndent } from "../../src/frontend/src/utils/markdownIndent";
+import {
+  applyMarkdownTabIndent,
+  getCurrentLineForCopy,
+} from "../../src/frontend/src/utils/markdownIndent";
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT =
   true;
@@ -179,5 +182,51 @@ describe("MarkdownEditor Tab key integration", () => {
     expect(current).toBe("item");
     expect(textarea!.selectionStart).toBe(2);
     expect(textarea!.selectionEnd).toBe(2);
+  });
+
+  it("copies current line with trailing newline when copying without selection, and leaves selected copy alone", () => {
+    const src = "first line\nsecond line\nthird line";
+    expect(getCurrentLineForCopy(src, 0)).toBe("first line\n");
+    expect(getCurrentLineForCopy(src, 14)).toBe("second line\n");
+    expect(getCurrentLineForCopy(src, src.length)).toBe("third line\n");
+    expect(getCurrentLineForCopy("", 0)).toBe("\n");
+
+    act(() => {
+      root.render(<MarkdownEditor value={src} onChange={() => {}} />);
+    });
+    const textarea = container.querySelector("textarea");
+    expect(textarea).not.toBeNull();
+
+    // Case 1: No selection -> copies current line with trailing newline
+    textarea!.setSelectionRange(14, 14);
+    const copiedData: Record<string, string> = {};
+    const copyNoSelection = new Event("copy", { bubbles: true, cancelable: true });
+    Object.defineProperty(copyNoSelection, "clipboardData", {
+      value: {
+        setData(type: string, data: string) {
+          copiedData[type] = data;
+        },
+      },
+    });
+    act(() => {
+      textarea!.dispatchEvent(copyNoSelection);
+    });
+    expect(copyNoSelection.defaultPrevented).toBe(true);
+    expect(copiedData["text/plain"]).toBe("second line\n");
+
+    // Case 2: Selection exists -> does not intercept native copy
+    textarea!.setSelectionRange(0, 5);
+    const copyWithSelection = new Event("copy", { bubbles: true, cancelable: true });
+    Object.defineProperty(copyWithSelection, "clipboardData", {
+      value: {
+        setData() {
+          throw new Error("should not override native selection copy");
+        },
+      },
+    });
+    act(() => {
+      textarea!.dispatchEvent(copyWithSelection);
+    });
+    expect(copyWithSelection.defaultPrevented).toBe(false);
   });
 });
