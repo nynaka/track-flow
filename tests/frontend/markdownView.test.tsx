@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -124,5 +126,43 @@ describe("MarkdownView code block copy button", () => {
 
     expect(links[1].getAttribute("href")).toBe("#top");
     expect(links[1].getAttribute("target")).toBeNull();
+  });
+
+  it("applies left, center, and right alignment styles to GFM table cells", () => {
+    const cssPath = resolve(__dirname, "../../src/frontend/src/index.css");
+    const cssText = readFileSync(cssPath, "utf-8").replace(/^@import\s+.*;\s*$/gm, "");
+    const styleEl = document.createElement("style");
+    styleEl.textContent = cssText;
+    document.head.appendChild(styleEl);
+
+    try {
+      const md = [
+        "| Left | Center | Right | Default |",
+        "| :-- | :--: | --: | --- |",
+        "| L | C | R | D |",
+      ].join("\n");
+
+      act(() => {
+        root.render(<MarkdownView content={md} />);
+      });
+
+      const headers = Array.from(container.querySelectorAll<HTMLTableCellElement>("th"));
+      const cells = Array.from(container.querySelectorAll<HTMLTableCellElement>("td"));
+
+      expect(headers).toHaveLength(4);
+      expect(cells).toHaveLength(4);
+
+      expect(getComputedStyle(headers[0]).textAlign).toBe("left");
+      expect(getComputedStyle(headers[1]).textAlign).toBe("center");
+      expect(getComputedStyle(headers[2]).textAlign).toBe("right");
+      expect(getComputedStyle(headers[3]).textAlign).toBe("left");
+
+      expect(getComputedStyle(cells[0]).textAlign).toBe("left");
+      expect(getComputedStyle(cells[1]).textAlign).toBe("center");
+      expect(getComputedStyle(cells[2]).textAlign).toBe("right");
+      expect(getComputedStyle(cells[3]).textAlign).toBe("left");
+    } finally {
+      styleEl.remove();
+    }
   });
 });

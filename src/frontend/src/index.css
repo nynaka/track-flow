@@ -114,6 +114,18 @@
   padding: 0.4rem 0.75rem;
   text-align: left;
 }
+.markdown-body th[align="left"],
+.markdown-body td[align="left"] {
+  text-align: left;
+}
+.markdown-body th[align="center"],
+.markdown-body td[align="center"] {
+  text-align: center;
+}
+.markdown-body th[align="right"],
+.markdown-body td[align="right"] {
+  text-align: right;
+}
 .markdown-body th { background: #f1f5f9; font-weight: 600; }
 
 .markdown-body .admonition {

@@ -17,6 +17,23 @@ describe("Markdown 4-platform pipeline & XSS sanitization", () => {
     expect(html).toContain('type="checkbox"');
   });
 
+  it("preserves GFM table column alignment (:--, :--:, --:)", () => {
+    const md = [
+      "| Left | Center | Right | Default |",
+      "| :-- | :--: | --: | --- |",
+      "| L | C | R | D |",
+    ].join("\n");
+    const html = renderMarkdownToSafeHtml(md);
+    expect(html).toContain('<th align="left">Left</th>');
+    expect(html).toContain('<th align="center">Center</th>');
+    expect(html).toContain('<th align="right">Right</th>');
+    expect(html).toContain("<th>Default</th>");
+    expect(html).toContain('<td align="left">L</td>');
+    expect(html).toContain('<td align="center">C</td>');
+    expect(html).toContain('<td align="right">R</td>');
+    expect(html).toContain("<td>D</td>");
+  });
+
   it("renders GitHub Alerts (> [!NOTE] / > [!WARNING])", () => {
     const md = "> [!WARNING]\n> Watch out for breaking changes.";
     const html = renderMarkdownToSafeHtml(md);
