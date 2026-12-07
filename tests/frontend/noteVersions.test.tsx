@@ -125,6 +125,8 @@ describe("NotesPage version history and diff modal", () => {
     await flush();
     await flush();
 
+    expect(container.textContent).toContain("最終更新: 2026/12/05 09:00:00");
+
     const historyBtn = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find(
       (b) => b.textContent?.includes("履歴 (2)"),
     );

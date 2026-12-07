@@ -17,6 +17,7 @@ import { MarkdownHelpPanel, type MarkdownHelpTab } from "../components/MarkdownH
 import { MarkdownView } from "../components/MarkdownView";
 import { NoteVersionHistoryModal } from "../components/NoteVersionHistoryModal";
 import type { NoteDetail, NoteTreeResponse } from "../types/api";
+import { formatJstDateTime } from "../utils/datetime";
 import { broadcastNoteUpdated } from "../utils/notePopout";
 import { buildNoteTree, type NoteFolderTreeNode } from "../utils/noteTree";
 
@@ -159,6 +160,11 @@ export function NotePopoutPage() {
               <h1 className="truncate text-base font-bold text-slate-900">
                 {note ? note.title : "ノート"}
               </h1>
+              {note && (
+                <p className="text-[11px] text-slate-500">
+                  最終更新: {formatJstDateTime(note.updated_at)}
+                </p>
+              )}
             </div>
           </div>
 

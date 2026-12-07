@@ -37,6 +37,7 @@ import type {
   TrashedNote,
   TrashedNoteFolder,
 } from "../types/api";
+import { formatJstDateTime } from "../utils/datetime";
 import {
   TRASH_RETENTION_DAYS,
   formatTrashDateTime,
@@ -1608,6 +1609,9 @@ export function NotesPage() {
                       削除
                     </button>
                   </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-500">
+                  <span>最終更新: {formatJstDateTime(selectedNote.updated_at)}</span>
                 </div>
               </header>
 
