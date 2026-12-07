@@ -29,6 +29,7 @@ from app.schemas.file import (
     StoredFileDetail,
     StoredFileRead,
     StoredFileUpdate,
+    StoredFileUploadRead,
     TaskAttachmentRead,
     TrashedFileFolderRead,
     TrashedFileRead,
@@ -278,6 +279,7 @@ def _persist_new_stored_file(
     display_name: str,
     content_type: str,
     description: str = "",
+    folder_id: int | None = None,
 ) -> tuple[StoredFile, bool]:
     rel_path = compute_relative_storage_path(sha256_hash)
     dest_path = settings.upload_dir / rel_path
@@ -288,6 +290,7 @@ def _persist_new_stored_file(
         tmp_path.unlink(missing_ok=True)
 
     stored = StoredFile(
+        folder_id=folder_id,
         sha256_hash=sha256_hash,
         stored_path=rel_path,
         original_filename=display_name,
@@ -306,6 +309,68 @@ def _persist_new_stored_file(
         ).one()
         deduplicated = True
     return stored, deduplicated
+
+
+async def upload_stored_file(
+    db: Session,
+    settings: Settings,
+    file: UploadFile,
+    description: str = "",
+    folder_id: int | None = None,
+) -> StoredFileUploadRead:
+    if folder_id is not None:
+        folder = db.get(FileFolder, folder_id)
+        if folder is None or folder.deleted_at is not None:
+            raise AppError(
+                status_code=404,
+                code="FILE_FOLDER_NOT_FOUND",
+                message="指定されたフォルダが見つかりません。",
+                details={"folder_id": folder_id},
+            )
+
+    tmp_path, sha256_hash, total_size, display_name, content_type = await _stream_upload_to_temp(
+        settings, file
+    )
+
+    try:
+        existing_file = db.scalars(
+            select(StoredFile).where(StoredFile.sha256_hash == sha256_hash)
+        ).first()
+
+        if existing_file is not None:
+            tmp_path.unlink(missing_ok=True)
+            was_trashed = existing_file.deleted_at is not None
+            if was_trashed:
+                existing_file.deleted_at = None
+                existing_file.folder_id = folder_id
+                if description:
+                    existing_file.description = description
+            else:
+                if existing_file.folder_id is None and folder_id is not None:
+                    existing_file.folder_id = folder_id
+                if not existing_file.description and description:
+                    existing_file.description = description
+            db.commit()
+            detail = get_file_detail(db, existing_file.id)
+            return StoredFileUploadRead(**detail.model_dump(), deduplicated=True)
+
+        stored, deduplicated = _persist_new_stored_file(
+            db,
+            settings,
+            tmp_path,
+            sha256_hash,
+            total_size,
+            display_name,
+            content_type,
+            description,
+            folder_id=folder_id,
+        )
+        db.commit()
+        detail = get_file_detail(db, stored.id)
+        return StoredFileUploadRead(**detail.model_dump(), deduplicated=deduplicated)
+    except Exception:
+        tmp_path.unlink(missing_ok=True)
+        raise
 
 
 async def upload_attachment(
@@ -647,6 +712,7 @@ def list_files(
     q: str | None = None,
     content_type: str | None = None,
     orphans_only: bool = False,
+    unassigned_only: bool = False,
     settings: Settings | None = None,
 ) -> list[StoredFileRead]:
     if settings is not None:
@@ -688,6 +754,8 @@ def list_files(
     for stored, ref_count in rows:
         count_int = int(ref_count)
         if orphans_only and count_int > 0:
+            continue
+        if unassigned_only and stored.folder_id is not None:
             continue
         if keyword and (
             keyword not in stored.original_filename.lower()

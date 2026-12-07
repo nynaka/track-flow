@@ -116,6 +116,10 @@ class StoredFileDetail(StoredFileRead):
     references: list[FileReferenceRead] = []
 
 
+class StoredFileUploadRead(StoredFileDetail):
+    deduplicated: bool = False
+
+
 class OrphanCleanupResult(BaseModel):
     deleted_count: int
     freed_bytes: int

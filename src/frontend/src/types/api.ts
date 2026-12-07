@@ -167,6 +167,10 @@ export interface StoredFileDetail extends StoredFile {
   references: FileReference[];
 }
 
+export interface StoredFileUploadResult extends StoredFileDetail {
+  deduplicated: boolean;
+}
+
 export interface ExportCounts {
   tasks: number;
   work_items: number;

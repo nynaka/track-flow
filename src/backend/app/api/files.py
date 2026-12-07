@@ -18,6 +18,7 @@ from app.schemas.file import (
     StoredFileDetail,
     StoredFileRead,
     StoredFileUpdate,
+    StoredFileUploadRead,
     TaskAttachmentRead,
     TrashedFileFolderRead,
     TrashedFileRead,
@@ -136,11 +137,35 @@ def list_files(
     q: str | None = Query(default=None, description="ファイル名・ハッシュ検索"),
     content_type: str | None = Query(default=None, description="MIMEプレフィックスフィルタ"),
     orphans_only: bool = Query(default=False, description="未参照ファイルのみ表示"),
+    unassigned_only: bool = Query(default=False, description="フォルダ未割当てファイルのみ表示"),
     db: Session = Depends(get_db),
     settings: Settings = Depends(get_settings),
 ) -> list[StoredFileRead]:
     return file_service.list_files(
-        db, q=q, content_type=content_type, orphans_only=orphans_only, settings=settings
+        db,
+        q=q,
+        content_type=content_type,
+        orphans_only=orphans_only,
+        unassigned_only=unassigned_only,
+        settings=settings,
+    )
+
+
+@router.post(
+    "/files",
+    response_model=StoredFileUploadRead,
+    status_code=status.HTTP_201_CREATED,
+    summary="ファイル管理への直接ファイルアップロード",
+)
+async def upload_file(
+    file: UploadFile = File(...),
+    description: str = Form(default=""),
+    folder_id: int | None = Form(default=None),
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+) -> StoredFileUploadRead:
+    return await file_service.upload_stored_file(
+        db, settings, file, description=description, folder_id=folder_id
     )
 
 

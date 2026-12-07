@@ -104,5 +104,5 @@ class Task(Base):
         back_populates="task",
         cascade="all, delete-orphan",
         passive_deletes=True,
-        order_by="TaskAttachment.created_at, TaskAttachment.id",
+        order_by="TaskAttachment.created_at.desc(), TaskAttachment.id.desc()",
     )

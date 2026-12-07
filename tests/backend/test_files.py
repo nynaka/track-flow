@@ -430,3 +430,139 @@ def test_file_folders_preserved_across_backup_roundtrip(client: TestClient) -> N
     assert restored_files[0]["folder_id"] is not None
     detail = client.get(f"/api/v1/files/{restored_files[0]['id']}").json()
     assert [a["name"] for a in detail["ancestors"]] == ["資料", "仕様書"]
+
+
+def test_list_files_unassigned_only_filter(client: TestClient) -> None:
+    _, w1, _ = _setup_two_work_items(client)
+    folder = client.post("/api/v1/file-folders", json={"name": "分類済み"}).json()
+
+    up_assigned = client.post(
+        f"/api/v1/work-items/{w1}/attachments",
+        files={"file": ("assigned.txt", b"assigned content", "text/plain")},
+        data={"description": "folder assigned"},
+    ).json()
+    up_unassigned = client.post(
+        f"/api/v1/work-items/{w1}/attachments",
+        files={"file": ("unassigned.txt", b"unassigned content", "text/plain")},
+        data={"description": "folder unassigned"},
+    ).json()
+
+    assert (
+        client.patch(
+            f"/api/v1/files/{up_assigned['file_id']}", json={"folder_id": folder["id"]}
+        ).status_code
+        == 200
+    )
+
+    all_files = client.get("/api/v1/files").json()
+    assert {f["id"] for f in all_files} == {up_assigned["file_id"], up_unassigned["file_id"]}
+
+    unassigned_files = client.get("/api/v1/files", params={"unassigned_only": True}).json()
+    assert [f["id"] for f in unassigned_files] == [up_unassigned["file_id"]]
+    assert unassigned_files[0]["folder_id"] is None
+
+    # Combined with orphans_only
+    assert client.delete(f"/api/v1/attachments/{up_unassigned['id']}").status_code == 204
+    orphan_unassigned = client.get(
+        "/api/v1/files", params={"orphans_only": True, "unassigned_only": True}
+    ).json()
+    assert [f["id"] for f in orphan_unassigned] == [up_unassigned["file_id"]]
+
+    # Assigned orphan is excluded when unassigned_only=True
+    assert client.delete(f"/api/v1/attachments/{up_assigned['id']}").status_code == 204
+    orphan_all = client.get("/api/v1/files", params={"orphans_only": True}).json()
+    assert {f["id"] for f in orphan_all} == {up_assigned["file_id"], up_unassigned["file_id"]}
+    orphan_unassigned_after = client.get(
+        "/api/v1/files", params={"orphans_only": True, "unassigned_only": True}
+    ).json()
+    assert [f["id"] for f in orphan_unassigned_after] == [up_unassigned["file_id"]]
+
+
+def test_direct_file_upload_with_folder_description_and_dedup(
+    client: TestClient, test_settings: Settings
+) -> None:
+    folder = client.post("/api/v1/file-folders", json={"name": "アップロード先"}).json()
+    payload = b"direct upload binary payload"
+    expected_hash = hashlib.sha256(payload).hexdigest()
+
+    # Upload with folder and description -> 201
+    r1 = client.post(
+        "/api/v1/files",
+        files={"file": ("manual.pdf", payload, "application/pdf")},
+        data={"description": "運用マニュアル", "folder_id": str(folder["id"])},
+    )
+    assert r1.status_code == 201
+    body1 = r1.json()
+    assert body1["original_filename"] == "manual.pdf"
+    assert body1["description"] == "運用マニュアル"
+    assert body1["folder_id"] == folder["id"]
+    assert body1["sha256_hash"] == expected_hash
+    assert body1["reference_count"] == 0
+    assert body1["deduplicated"] is False
+    assert [a["id"] for a in body1["ancestors"]] == [folder["id"]]
+
+    # Upload same content again -> deduplicated=True
+    r_dup = client.post(
+        "/api/v1/files",
+        files={"file": ("manual_copy.pdf", payload, "application/pdf")},
+        data={"description": "別名コピー"},
+    )
+    assert r_dup.status_code == 201
+    assert r_dup.json()["id"] == body1["id"]
+    assert r_dup.json()["deduplicated"] is True
+
+    # Upload to root (without folder_id) -> folder_id is None
+    r_root = client.post(
+        "/api/v1/files",
+        files={"file": ("readme.txt", b"root file", "text/plain")},
+        data={"description": ""},
+    )
+    assert r_root.status_code == 201
+    assert r_root.json()["folder_id"] is None
+    assert r_root.json()["deduplicated"] is False
+
+    # Nonexistent folder -> 404
+    r_404 = client.post(
+        "/api/v1/files",
+        files={"file": ("err.txt", b"err", "text/plain")},
+        data={"folder_id": "999999"},
+    )
+    assert r_404.status_code == 404
+    assert r_404.json()["error"]["code"] == "FILE_FOLDER_NOT_FOUND"
+
+    # Oversized file -> 413
+    oversized = b"z" * (test_settings.max_upload_size_bytes + 1)
+    r_big = client.post(
+        "/api/v1/files",
+        files={"file": ("too_big.bin", oversized, "application/octet-stream")},
+    )
+    assert r_big.status_code == 413
+    assert r_big.json()["error"]["code"] == "FILE_TOO_LARGE"
+
+
+def test_task_and_work_item_attachments_ordered_by_uploaded_desc(client: TestClient) -> None:
+    t1, w1, _ = _setup_two_work_items(client)
+
+    t_att1 = client.post(
+        f"/api/v1/tasks/{t1}/attachments",
+        files={"file": ("first_task.txt", b"task-1", "text/plain")},
+    ).json()
+    t_att2 = client.post(
+        f"/api/v1/tasks/{t1}/attachments",
+        files={"file": ("second_task.txt", b"task-2", "text/plain")},
+    ).json()
+
+    task_detail = client.get(f"/api/v1/tasks/{t1}").json()
+    assert [a["id"] for a in task_detail["attachments"]] == [t_att2["id"], t_att1["id"]]
+
+    w_att1 = client.post(
+        f"/api/v1/work-items/{w1}/attachments",
+        files={"file": ("first_wi.txt", b"wi-1", "text/plain")},
+    ).json()
+    w_att2 = client.post(
+        f"/api/v1/work-items/{w1}/attachments",
+        files={"file": ("second_wi.txt", b"wi-2", "text/plain")},
+    ).json()
+
+    wi_detail = client.get(f"/api/v1/work-items/{w1}").json()
+    assert [a["id"] for a in wi_detail["attachments"]] == [w_att2["id"], w_att1["id"]]

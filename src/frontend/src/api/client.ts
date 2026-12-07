@@ -30,6 +30,7 @@ import type {
   SearchResponse,
   StoredFile,
   StoredFileDetail,
+  StoredFileUploadResult,
   TaskAttachment,
   TaskComment,
   TaskDetail,
@@ -387,13 +388,34 @@ export const api = {
   permanentlyDeleteFileFolder(folderId: number): Promise<void> {
     return request<void>(`/file-folders/${folderId}/permanent`, { method: "DELETE" });
   },
-  listFiles(params?: { q?: string; content_type?: string; orphans_only?: boolean }): Promise<StoredFile[]> {
+  listFiles(params?: {
+    q?: string;
+    content_type?: string;
+    orphans_only?: boolean;
+    unassigned_only?: boolean;
+  }): Promise<StoredFile[]> {
     const qs = new URLSearchParams();
     if (params?.q) qs.set("q", params.q);
     if (params?.content_type) qs.set("content_type", params.content_type);
     if (params?.orphans_only) qs.set("orphans_only", "true");
+    if (params?.unassigned_only) qs.set("unassigned_only", "true");
     const suffix = qs.toString() ? `?${qs.toString()}` : "";
     return request<StoredFile[]>(`/files${suffix}`);
+  },
+  uploadFile(
+    file: File,
+    options?: { description?: string; folder_id?: number | null },
+  ): Promise<StoredFileUploadResult> {
+    const form = new FormData();
+    form.append("file", file);
+    form.append("description", options?.description ?? "");
+    if (options?.folder_id !== undefined && options?.folder_id !== null) {
+      form.append("folder_id", String(options.folder_id));
+    }
+    return request<StoredFileUploadResult>("/files", {
+      method: "POST",
+      body: form,
+    });
   },
   getFileDetail(fileId: number): Promise<StoredFileDetail> {
     return request<StoredFileDetail>(`/files/${fileId}`);

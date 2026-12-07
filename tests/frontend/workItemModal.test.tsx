@@ -90,4 +90,51 @@ describe("WorkItemModal progress auto-completion", () => {
     const progressInput = container.querySelector<HTMLInputElement>("#work-item-progress-input");
     expect(progressInput?.value).toBe("100");
   });
+
+  it("displays work item attachments in descending upload timestamp order in JST", async () => {
+    const itemWithAttachment: WorkItemDetail = {
+      ...baseItem,
+      attachment_count: 2,
+      attachments: [
+        {
+          id: 501,
+          work_item_id: 10,
+          file_id: 99,
+          display_filename: "older_wi_spec.pdf",
+          description: "",
+          sha256_hash: "a".repeat(64),
+          content_type: "application/pdf",
+          file_size: 2048,
+          deduplicated: false,
+          created_at: "2026-06-02T00:30:00Z",
+          updated_at: "2026-06-02T00:30:00Z",
+        },
+        {
+          id: 502,
+          work_item_id: 10,
+          file_id: 100,
+          display_filename: "newer_wi_spec.pdf",
+          description: "",
+          sha256_hash: "d".repeat(64),
+          content_type: "application/pdf",
+          file_size: 4096,
+          deduplicated: false,
+          created_at: "2026-06-03T03:45:00Z",
+          updated_at: "2026-06-03T03:45:00Z",
+        },
+      ],
+    };
+
+    await act(async () => {
+      root.render(
+        <WorkItemModal item={itemWithAttachment} onClose={vi.fn()} onUpdated={vi.fn()} />,
+      );
+      await Promise.resolve();
+    });
+
+    const text = container.textContent ?? "";
+    expect(text).toContain("2026/06/02 09:30:00");
+    expect(text).toContain("2026/06/03 12:45:00");
+    expect(text.indexOf("newer_wi_spec.pdf")).toBeLessThan(text.indexOf("older_wi_spec.pdf"));
+  });
 });

@@ -81,4 +81,58 @@ describe("TaskDetailPage export button", () => {
     expect(nextEl?.textContent?.trim()).toBe("エクスポート");
     expect(nextEl?.getAttribute("href")).toBe("/api/v1/tasks/42/export");
   });
+
+  it("displays task attachments in descending upload timestamp order in JST", async () => {
+    const taskWithAttachment: TaskDetail = {
+      ...SAMPLE_TASK,
+      archive_state: "active",
+      attachments: [
+        {
+          id: 301,
+          task_id: 42,
+          file_id: 77,
+          display_filename: "older_task_guide.pdf",
+          description: "",
+          sha256_hash: "b".repeat(64),
+          content_type: "application/pdf",
+          file_size: 1024,
+          deduplicated: false,
+          created_at: "2026-04-02T01:15:00Z",
+          updated_at: "2026-04-02T01:15:00Z",
+        },
+        {
+          id: 302,
+          task_id: 42,
+          file_id: 78,
+          display_filename: "newer_task_guide.pdf",
+          description: "",
+          sha256_hash: "c".repeat(64),
+          content_type: "application/pdf",
+          file_size: 2048,
+          deduplicated: false,
+          created_at: "2026-04-03T02:20:00Z",
+          updated_at: "2026-04-03T02:20:00Z",
+        },
+      ],
+    };
+    vi.spyOn(api, "getTask").mockResolvedValue(taskWithAttachment);
+    vi.spyOn(api, "listTasks").mockResolvedValue([]);
+    vi.spyOn(api, "listFiles").mockResolvedValue([]);
+
+    await act(async () => {
+      root.render(
+        <MemoryRouter initialEntries={["/tasks/42"]}>
+          <Routes>
+            <Route path="/tasks/:taskId" element={<TaskDetailPage />} />
+          </Routes>
+        </MemoryRouter>,
+      );
+      await Promise.resolve();
+    });
+
+    const text = container.textContent ?? "";
+    expect(text).toContain("2026/04/02 10:15:00");
+    expect(text).toContain("2026/04/03 11:20:00");
+    expect(text.indexOf("newer_task_guide.pdf")).toBeLessThan(text.indexOf("older_task_guide.pdf"));
+  });
 });

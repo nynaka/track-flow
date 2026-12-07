@@ -62,7 +62,7 @@ class WorkItem(Base):
         back_populates="work_item",
         cascade="all, delete-orphan",
         passive_deletes=True,
-        order_by="WorkItemAttachment.created_at, WorkItemAttachment.id",
+        order_by="WorkItemAttachment.created_at.desc(), WorkItemAttachment.id.desc()",
     )
     comments: Mapped[list["WorkItemComment"]] = relationship(  # noqa: F821
         "WorkItemComment",

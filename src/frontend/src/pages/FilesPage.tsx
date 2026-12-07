@@ -1,5 +1,6 @@
 import {
   ChevronDown,
+  ChevronLeft,
   ChevronRight,
   Copy,
   Download,
@@ -13,6 +14,7 @@ import {
   RotateCcw,
   Search,
   Trash2,
+  Upload,
   X,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
@@ -27,6 +29,7 @@ import type {
   TrashedFile,
   TrashedFileFolder,
 } from "../types/api";
+import { formatJstDateTime } from "../utils/datetime";
 import {
   buildFileFolderSelectOptions,
   buildFileTree,
@@ -37,6 +40,12 @@ import {
   type FileFolderTreeNode,
   type FileTreeDragItem,
 } from "../utils/fileTree";
+import {
+  FILE_PAGE_SIZE_OPTIONS,
+  buildPageNumbers,
+  paginateItems,
+  type PageSizeOption,
+} from "../utils/pagination";
 import {
   TRASH_RETENTION_DAYS,
   formatTrashDateTime,
@@ -87,6 +96,9 @@ export function FilesPage() {
   const [q, setQ] = useState("");
   const [mime, setMime] = useState("");
   const [orphansOnly, setOrphansOnly] = useState(false);
+  const [unassignedOnly, setUnassignedOnly] = useState(false);
+  const [pageSize, setPageSize] = useState<PageSizeOption>(20);
+  const [currentPage, setCurrentPage] = useState(1);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -108,6 +120,13 @@ export function FilesPage() {
   const [folderNameInput, setFolderNameInput] = useState("");
   const [folderParentInput, setFolderParentInput] = useState<string>("");
   const [savingFolder, setSavingFolder] = useState(false);
+
+  // File upload modal
+  const [uploadModalOpen, setUploadModalOpen] = useState(false);
+  const [uploadFileInput, setUploadFileInput] = useState<File | null>(null);
+  const [uploadDescInput, setUploadDescInput] = useState("");
+  const [uploadFolderInput, setUploadFolderInput] = useState<string>("");
+  const [uploadingFile, setUploadingFile] = useState(false);
 
   // Drag & drop state
   const [draggingItem, setDraggingItem] = useState<FileTreeDragItem | null>(null);
@@ -135,6 +154,7 @@ export function FilesPage() {
           q: q || undefined,
           content_type: mime || undefined,
           orphans_only: orphansOnly,
+          unassigned_only: unassignedOnly,
         }),
         api.listFileFolders(),
       ]);
@@ -149,7 +169,7 @@ export function FilesPage() {
     } finally {
       setLoading(false);
     }
-  }, [q, mime, orphansOnly]);
+  }, [q, mime, orphansOnly, unassignedOnly]);
 
   const loadTrash = useCallback(async () => {
     setLoadingTrash(true);
@@ -220,6 +240,20 @@ export function FilesPage() {
     return files.filter((f) => f.folder_id === selectedScope);
   }, [files, selectedScope]);
 
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [q, mime, orphansOnly, unassignedOnly, selectedScope, pageSize]);
+
+  const paginatedFiles = useMemo(
+    () => paginateItems(visibleFiles, currentPage, pageSize),
+    [visibleFiles, currentPage, pageSize],
+  );
+
+  const pageNumbers = useMemo(
+    () => buildPageNumbers(paginatedFiles.currentPage, paginatedFiles.totalPages),
+    [paginatedFiles.currentPage, paginatedFiles.totalPages],
+  );
+
   const folderSelectOptions = useMemo(() => {
     if (folderModal?.mode === "edit" && folderModal.folder) {
       const excluded = collectFileFolderDescendantIds(folderModal.folder.id, folders);
@@ -249,6 +283,43 @@ export function FilesPage() {
     setFolderModal({ mode: "edit", folder, parentId: folder.parent_id });
     setFolderNameInput(folder.name);
     setFolderParentInput(folder.parent_id === null ? "" : String(folder.parent_id));
+  };
+
+  const openUploadModal = (defaultFolderId: number | null) => {
+    setUploadFileInput(null);
+    setUploadDescInput("");
+    setUploadFolderInput(defaultFolderId === null ? "" : String(defaultFolderId));
+    setUploadModalOpen(true);
+  };
+
+  const handleSubmitUpload = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!uploadFileInput) return;
+    const folderId = uploadFolderInput === "" ? null : Number(uploadFolderInput);
+    setUploadingFile(true);
+    setError(null);
+    try {
+      const uploaded = await api.uploadFile(uploadFileInput, {
+        description: uploadDescInput,
+        folder_id: folderId,
+      });
+      if (folderId !== null) {
+        setExpandedFolderIds((prev) => new Set(prev).add(folderId));
+      }
+      setUploadModalOpen(false);
+      setUploadFileInput(null);
+      setUploadDescInput("");
+      setNotice(
+        uploaded.deduplicated
+          ? `「${uploaded.original_filename}」は同一内容のファイルが既に登録されていたため再利用しました。`
+          : `ファイル「${uploaded.original_filename}」をアップロードしました。`,
+      );
+      await Promise.all([loadFilesAndFolders(), loadTrash()]);
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "ファイルのアップロードに失敗しました。");
+    } finally {
+      setUploadingFile(false);
+    }
   };
 
   const handleSubmitFolderModal = async (e: React.FormEvent) => {
@@ -814,16 +885,28 @@ export function FilesPage() {
           </p>
         </div>
         {activeTab === "files" && (
-          <button
-            type="button"
-            onClick={() =>
-              openCreateFolderModal(typeof selectedScope === "number" ? selectedScope : null)
-            }
-            className="ml-auto inline-flex shrink-0 items-center gap-2 rounded-lg bg-slate-900 px-4 py-2 text-sm font-medium text-white hover:bg-slate-800"
-          >
-            <FolderPlus className="h-4 w-4" aria-hidden="true" />
-            新規フォルダ
-          </button>
+          <div className="ml-auto flex shrink-0 flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() =>
+                openCreateFolderModal(typeof selectedScope === "number" ? selectedScope : null)
+              }
+              className="inline-flex shrink-0 items-center gap-2 rounded-lg bg-slate-900 px-4 py-2 text-sm font-medium text-white hover:bg-slate-800"
+            >
+              <FolderPlus className="h-4 w-4" aria-hidden="true" />
+              新規フォルダ
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                openUploadModal(typeof selectedScope === "number" ? selectedScope : null)
+              }
+              className="inline-flex shrink-0 items-center gap-2 rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700"
+            >
+              <Upload className="h-4 w-4" aria-hidden="true" />
+              ファイルアップロード
+            </button>
+          </div>
         )}
       </div>
 
@@ -1244,7 +1327,22 @@ export function FilesPage() {
                   onChange={(e) => setOrphansOnly(e.target.checked)}
                   className="rounded border-slate-300"
                 />
-                未参照ファイルのみ表示
+                未参照ファイル
+              </label>
+              <label className="inline-flex items-center gap-2 pb-1.5 text-sm text-slate-700 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={unassignedOnly}
+                  onChange={(e) => {
+                    const checked = e.target.checked;
+                    setUnassignedOnly(checked);
+                    if (checked && typeof selectedScope === "number") {
+                      setSelectedScope("all");
+                    }
+                  }}
+                  className="rounded border-slate-300"
+                />
+                フォルダ未割当てファイル
               </label>
             </div>
 
@@ -1284,9 +1382,31 @@ export function FilesPage() {
                   </span>
                 ))}
               </div>
-              <span className="text-slate-400">
-                {visibleFiles.length} 件のファイル
-              </span>
+              <div className="flex flex-wrap items-center gap-3">
+                <span className="text-slate-500">
+                  {paginatedFiles.totalItems === 0
+                    ? "0 件のファイル"
+                    : `全 ${paginatedFiles.totalItems} 件中 ${paginatedFiles.startIndex}〜${paginatedFiles.endIndex} 件表示`}
+                </span>
+                <label className="inline-flex items-center gap-1.5 text-slate-600">
+                  <span>表示件数</span>
+                  <select
+                    value={String(pageSize)}
+                    onChange={(e) => {
+                      const v = e.target.value;
+                      setPageSize(v === "all" ? "all" : (Number(v) as PageSizeOption));
+                    }}
+                    aria-label="1ページあたりの表示件数"
+                    className="rounded-md border border-slate-300 bg-white px-2 py-1 text-xs text-slate-700"
+                  >
+                    {FILE_PAGE_SIZE_OPTIONS.map((opt) => (
+                      <option key={String(opt)} value={String(opt)}>
+                        {opt === "all" ? "all" : `${opt}件`}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              </div>
             </nav>
 
             {loading ? (
@@ -1305,6 +1425,7 @@ export function FilesPage() {
                       <th className="px-4 py-3">名前</th>
                       <th className="px-4 py-3">SHA-256</th>
                       <th className="px-4 py-3">MIME / サイズ</th>
+                      <th className="px-4 py-3">アップロード日時</th>
                       <th className="px-4 py-3">参照数</th>
                       <th className="px-4 py-3 text-right">操作</th>
                     </tr>
@@ -1331,7 +1452,7 @@ export function FilesPage() {
                             isOver ? "bg-blue-50 ring-2 ring-inset ring-blue-500" : "hover:bg-slate-50/70"
                           }`}
                         >
-                          <td className="px-4 py-3" colSpan={4}>
+                          <td className="px-4 py-3" colSpan={5}>
                             <div className="flex items-center gap-2">
                               <GripVertical
                                 className="h-4 w-4 shrink-0 cursor-grab text-slate-300"
@@ -1374,7 +1495,7 @@ export function FilesPage() {
                       );
                     })}
 
-                    {visibleFiles.map((f) => {
+                    {paginatedFiles.items.map((f) => {
                       const hasDesc = Boolean(f.description.trim());
                       const fileAncestors =
                         selectedScope === "all" && f.folder_id !== null
@@ -1448,6 +1569,9 @@ export function FilesPage() {
                             <div>{f.content_type}</div>
                             <div>{(f.file_size / 1024).toFixed(1)} KB</div>
                           </td>
+                          <td className="px-4 py-3 text-xs text-slate-600 whitespace-nowrap">
+                            {formatJstDateTime(f.created_at)}
+                          </td>
                           <td className="px-4 py-3">
                             <button
                               type="button"
@@ -1475,6 +1599,70 @@ export function FilesPage() {
                     })}
                   </tbody>
                 </table>
+                {paginatedFiles.totalItems > 0 && (
+                  <nav
+                    aria-label="ページネーション"
+                    className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 bg-slate-50/70 px-4 py-2.5 text-xs text-slate-600"
+                  >
+                    <span>
+                      ページ {paginatedFiles.currentPage} / {paginatedFiles.totalPages}（全{" "}
+                      {paginatedFiles.totalItems} 件）
+                    </span>
+                    <div className="inline-flex items-center gap-1">
+                      <button
+                        type="button"
+                        disabled={paginatedFiles.currentPage <= 1}
+                        onClick={() =>
+                          setCurrentPage(Math.max(1, paginatedFiles.currentPage - 1))
+                        }
+                        className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-40"
+                      >
+                        <ChevronLeft className="h-3.5 w-3.5" aria-hidden="true" />
+                        前へ
+                      </button>
+                      {pageNumbers.map((entry, idx) =>
+                        entry === "ellipsis" ? (
+                          <span
+                            key={`ellipsis-${idx}`}
+                            className="px-1.5 text-slate-400"
+                            aria-hidden="true"
+                          >
+                            …
+                          </span>
+                        ) : (
+                          <button
+                            key={entry}
+                            type="button"
+                            aria-current={
+                              entry === paginatedFiles.currentPage ? "page" : undefined
+                            }
+                            onClick={() => setCurrentPage(entry)}
+                            className={`min-w-[28px] rounded-md px-2 py-1 text-xs font-medium transition-colors ${
+                              entry === paginatedFiles.currentPage
+                                ? "bg-slate-900 text-white"
+                                : "border border-slate-300 bg-white text-slate-700 hover:bg-slate-100"
+                            }`}
+                          >
+                            {entry}
+                          </button>
+                        ),
+                      )}
+                      <button
+                        type="button"
+                        disabled={paginatedFiles.currentPage >= paginatedFiles.totalPages}
+                        onClick={() =>
+                          setCurrentPage(
+                            Math.min(paginatedFiles.totalPages, paginatedFiles.currentPage + 1),
+                          )
+                        }
+                        className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-40"
+                      >
+                        次へ
+                        <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
+                      </button>
+                    </div>
+                  </nav>
+                )}
               </div>
             )}
           </div>
@@ -1581,6 +1769,102 @@ export function FilesPage() {
         </div>
       )}
 
+      {/* File Upload Modal */}
+      {uploadModalOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="ファイルアップロード"
+          onClick={() => {
+            if (!uploadingFile) setUploadModalOpen(false);
+          }}
+        >
+          <form
+            onSubmit={handleSubmitUpload}
+            onClick={(e) => e.stopPropagation()}
+            className="flex max-h-[90vh] w-full max-w-xl flex-col rounded-2xl bg-white shadow-xl overflow-hidden"
+          >
+            <div className="flex items-center justify-between border-b border-slate-200 px-6 py-4">
+              <h2 className="text-base font-bold text-slate-900">ファイルアップロード</h2>
+              <button
+                type="button"
+                disabled={uploadingFile}
+                onClick={() => setUploadModalOpen(false)}
+                aria-label="閉じる"
+                className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700 disabled:opacity-50"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="flex-1 overflow-y-auto p-6 space-y-4">
+              <div>
+                <label className="block text-xs font-semibold text-slate-600 mb-1">
+                  アップロードファイル <span className="text-red-500">*</span>
+                </label>
+                <input
+                  type="file"
+                  required
+                  aria-label="アップロードファイル"
+                  onChange={(e) => setUploadFileInput(e.target.files?.[0] ?? null)}
+                  className="block w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm text-slate-700 file:mr-3 file:rounded-md file:border-0 file:bg-slate-100 file:px-3 file:py-1 file:text-xs file:font-semibold file:text-slate-700 hover:file:bg-slate-200"
+                />
+                {uploadFileInput && (
+                  <p className="mt-1 text-xs text-slate-500">
+                    選択中: {uploadFileInput.name} ({(uploadFileInput.size / 1024).toFixed(1)} KB)
+                  </p>
+                )}
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-600 mb-1">
+                  関連付けるフォルダ
+                </label>
+                <select
+                  value={uploadFolderInput}
+                  onChange={(e) => setUploadFolderInput(e.target.value)}
+                  aria-label="関連付けるフォルダ"
+                  className="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-sm"
+                >
+                  <option value="">ルート（未分類）</option>
+                  {allFolderSelectOptions.map((opt) => (
+                    <option key={opt.id} value={String(opt.id)}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <MarkdownEditor
+                label="説明（Markdown 対応）"
+                value={uploadDescInput}
+                onChange={setUploadDescInput}
+                placeholder="このファイルの概要や用途を記述できます（任意）"
+                rows={4}
+                tabOrder={["write", "preview", "split"]}
+                defaultMode="write"
+              />
+            </div>
+            <div className="flex justify-end gap-2 border-t border-slate-200 px-6 py-4">
+              <button
+                type="button"
+                disabled={uploadingFile}
+                onClick={() => setUploadModalOpen(false)}
+                className="rounded-lg border border-slate-300 px-4 py-1.5 text-sm text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+              >
+                キャンセル
+              </button>
+              <button
+                type="submit"
+                disabled={uploadingFile || !uploadFileInput}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-4 py-1.5 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-50"
+              >
+                <Upload className="h-4 w-4" aria-hidden="true" />
+                {uploadingFile ? "アップロード中..." : "アップロード"}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
       {/* File Detail & Description Edit Modal */}
       {(selectedDetail || loadingDetail) && (
         <div
@@ -1604,7 +1888,7 @@ export function FilesPage() {
                 {selectedDetail && (
                   <p className="mt-0.5 text-xs text-slate-500">
                     {selectedDetail.content_type} ・ {(selectedDetail.file_size / 1024).toFixed(1)}{" "}
-                    KB ・ 登録: {new Date(selectedDetail.created_at).toLocaleString("ja-JP")}
+                    KB ・ アップロード: {formatJstDateTime(selectedDetail.created_at)}
                   </p>
                 )}
               </div>

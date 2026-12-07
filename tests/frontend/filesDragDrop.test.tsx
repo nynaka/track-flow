@@ -107,11 +107,11 @@ describe("FilesPage folder hierarchy, drag-and-drop, and trash drop", () => {
     await renderFilesPage();
 
     expect(container.textContent).not.toContain("未使用ファイルをゴミ箱へ移動");
-    expect(container.textContent).toContain("未参照ファイルのみ表示");
+    expect(container.textContent).toContain("未参照ファイル");
 
     const listSpy = vi.spyOn(api, "listFiles").mockResolvedValue([initialFiles[0]]);
     const checkbox = Array.from(container.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')).find(
-      (el) => el.parentElement?.textContent?.includes("未参照ファイルのみ表示"),
+      (el) => el.parentElement?.textContent?.trim() === "未参照ファイル",
     );
     expect(checkbox).toBeTruthy();
 
@@ -124,7 +124,44 @@ describe("FilesPage folder hierarchy, drag-and-drop, and trash drop", () => {
       q: undefined,
       content_type: undefined,
       orphans_only: true,
+      unassigned_only: false,
     });
+  });
+
+  it("filters unassigned files via checkbox and resets selected folder scope to all", async () => {
+    await renderFilesPage();
+
+    expect(container.textContent).toContain("フォルダ未割当てファイル");
+
+    // First select a specific folder ("Specs", id=2)
+    const specsButton = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find(
+      (btn) => btn.textContent?.includes("Specs"),
+    );
+    expect(specsButton).toBeTruthy();
+    await act(async () => {
+      specsButton!.click();
+    });
+    await flush();
+
+    const listSpy = vi.spyOn(api, "listFiles").mockResolvedValue([initialFiles[0]]);
+    const checkbox = Array.from(
+      container.querySelectorAll<HTMLInputElement>('input[type="checkbox"]'),
+    ).find((el) => el.parentElement?.textContent?.trim() === "フォルダ未割当てファイル");
+    expect(checkbox).toBeTruthy();
+
+    await act(async () => {
+      checkbox!.click();
+    });
+    await flush();
+
+    expect(listSpy).toHaveBeenCalledWith({
+      q: undefined,
+      content_type: undefined,
+      orphans_only: false,
+      unassigned_only: true,
+    });
+    // Unassigned file (orphan.txt) should be visible because scope was reset from folder 2 to "all"
+    expect(container.querySelector('[data-file-id="10"]')).not.toBeNull();
   });
 
   it("moves a file into a folder and back to root via drag-and-drop", async () => {
@@ -253,5 +290,156 @@ describe("FilesPage folder hierarchy, drag-and-drop, and trash drop", () => {
     await flush();
     expect(deleteFileSpy).toHaveBeenCalledTimes(1);
     expect(container.textContent).toContain("参照中ファイルの削除確認");
+  });
+
+  it("opens upload modal from button right of New Folder and uploads file with description and folder", async () => {
+    await renderFilesPage();
+
+    const buttons = Array.from(container.querySelectorAll<HTMLButtonElement>("button"));
+    const newFolderIdx = buttons.findIndex((b) => b.textContent?.includes("新規フォルダ"));
+    const uploadBtnIdx = buttons.findIndex((b) => b.textContent?.includes("ファイルアップロード"));
+    expect(newFolderIdx).toBeGreaterThanOrEqual(0);
+    expect(uploadBtnIdx).toBe(newFolderIdx + 1);
+
+    await act(async () => {
+      buttons[uploadBtnIdx].click();
+    });
+    await flush();
+
+    const dialog = container.querySelector<HTMLElement>('[role="dialog"][aria-label="ファイルアップロード"]');
+    expect(dialog).not.toBeNull();
+
+    const uploadSpy = vi.spyOn(api, "uploadFile").mockResolvedValue({
+      id: 99,
+      folder_id: 2,
+      sha256_hash: "c".repeat(64),
+      original_filename: "report.pdf",
+      description: "月次レポート",
+      content_type: "application/pdf",
+      file_size: 512,
+      reference_count: 0,
+      created_at: "2026-12-07T00:00:00Z",
+      ancestors: [{ id: 2, name: "Specs" }],
+      references: [],
+      deduplicated: false,
+    });
+
+    const fileInput = dialog!.querySelector<HTMLInputElement>('input[type="file"]');
+    const folderSelect = dialog!.querySelector<HTMLSelectElement>('select[aria-label="関連付けるフォルダ"]');
+    const descTextarea = dialog!.querySelector<HTMLTextAreaElement>("textarea");
+    expect(fileInput).not.toBeNull();
+    expect(folderSelect).not.toBeNull();
+    expect(descTextarea).not.toBeNull();
+
+    const mockFile = new File(["pdf-content"], "report.pdf", { type: "application/pdf" });
+    await act(async () => {
+      Object.defineProperty(fileInput!, "files", { value: [mockFile], configurable: true });
+      fileInput!.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+
+    await act(async () => {
+      const setSelectValue = Object.getOwnPropertyDescriptor(
+        HTMLSelectElement.prototype,
+        "value",
+      )?.set;
+      setSelectValue?.call(folderSelect!, "2");
+      folderSelect!.dispatchEvent(new Event("change", { bubbles: true }));
+
+      const setTextareaValue = Object.getOwnPropertyDescriptor(
+        HTMLTextAreaElement.prototype,
+        "value",
+      )?.set;
+      setTextareaValue?.call(descTextarea!, "月次レポート");
+      descTextarea!.dispatchEvent(new Event("input", { bubbles: true }));
+      descTextarea!.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+
+    const form = dialog!.querySelector<HTMLFormElement>("form");
+    expect(form).not.toBeNull();
+    await act(async () => {
+      form!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    });
+    await flush();
+
+    expect(uploadSpy).toHaveBeenCalledWith(mockFile, {
+      description: "月次レポート",
+      folder_id: 2,
+    });
+    expect(container.querySelector('[role="dialog"][aria-label="ファイルアップロード"]')).toBeNull();
+  });
+
+  it("paginates file search results with default 20 per page and supports [10,20,50,100,200,all]", async () => {
+    const manyFiles: StoredFile[] = Array.from({ length: 25 }, (_, i) => ({
+      id: 100 + i,
+      folder_id: null,
+      sha256_hash: String(i).padStart(64, "0"),
+      original_filename: `file_${String(i + 1).padStart(2, "0")}.txt`,
+      description: "",
+      content_type: "text/plain",
+      file_size: 100,
+      reference_count: 0,
+      created_at: "2026-12-01T00:00:00Z",
+    }));
+
+    await renderFilesPage([], manyFiles);
+
+    const pageSizeSelect = container.querySelector<HTMLSelectElement>(
+      'select[aria-label="1ページあたりの表示件数"]',
+    );
+    expect(pageSizeSelect).not.toBeNull();
+    expect(pageSizeSelect!.value).toBe("20");
+    expect(Array.from(pageSizeSelect!.options).map((o) => o.value)).toEqual([
+      "10",
+      "20",
+      "50",
+      "100",
+      "200",
+      "all",
+    ]);
+
+    // Default 20 items on page 1
+    expect(container.querySelectorAll("tr[data-file-id]")).toHaveLength(20);
+    expect(container.querySelector('[data-file-id="100"]')).not.toBeNull();
+    expect(container.querySelector('[data-file-id="120"]')).toBeNull();
+    expect(container.textContent).toContain("アップロード日時");
+    expect(container.querySelector('[data-file-id="100"]')?.textContent).toContain(
+      "2026/12/01 09:00:00",
+    );
+
+    // Navigate to page 2 -> remaining 5 items
+    const nextBtn = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find(
+      (b) => b.textContent?.trim() === "次へ",
+    );
+    expect(nextBtn).toBeTruthy();
+    await act(async () => {
+      nextBtn!.click();
+    });
+    await flush();
+
+    expect(container.querySelectorAll("tr[data-file-id]")).toHaveLength(5);
+    expect(container.querySelector('[data-file-id="120"]')).not.toBeNull();
+
+    // Change page size to 10 -> resets to page 1 with 10 items
+    const setSelectValue = Object.getOwnPropertyDescriptor(
+      HTMLSelectElement.prototype,
+      "value",
+    )?.set;
+    await act(async () => {
+      setSelectValue?.call(pageSizeSelect!, "10");
+      pageSizeSelect!.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await flush();
+
+    expect(container.querySelectorAll("tr[data-file-id]")).toHaveLength(10);
+    expect(container.querySelector('[data-file-id="100"]')).not.toBeNull();
+
+    // Change page size to "all" -> displays all 25 items
+    await act(async () => {
+      setSelectValue?.call(pageSizeSelect!, "all");
+      pageSizeSelect!.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await flush();
+
+    expect(container.querySelectorAll("tr[data-file-id]")).toHaveLength(25);
   });
 });

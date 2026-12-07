@@ -303,7 +303,7 @@ flowchart TD
 ### 5.1 提供機能
 1. **ファイル一覧・検索・フィルタ**:
    - ファイル名、SHA-256（先頭短縮表示＋コピー）、サイズ、MIME タイプ、登録日時、**参照数（リンクされている作業項目数）**を一覧表示。
-   - キーワード検索、MIME 種別フィルタ、「未参照ファイルのみ表示」フィルタ。
+   - キーワード検索、MIME 種別フィルタ、「未参照ファイル」フィルタ、「フォルダ未割当てファイル」フィルタ。
 2. **参照元（リンク先）の可視化**:
    - 各ファイルがどのタスク・どの作業項目からリンクされているか（タスク名 → 作業項目名 → 説明文）を展開表示し、該当タスク詳細へ直接遷移できる。
 3. **既存ファイルの再利用リンク**:
@@ -825,9 +825,10 @@ FastAPI の例外ハンドラで一貫した JSON 形式を返す：
 - **データモデル（マイグレーション `0015_add_file_folders`）**:
   - `file_folders` テーブル（`id`, `parent_id` FK `ON DELETE SET NULL`, `name`, `deleted_at`, `created_at`, `updated_at`）を追加し、`stored_files.folder_id`（FK `file_folders.id` `ON DELETE SET NULL`）とインデックスを追加。
 - **サービス・API（`file_service.py`, `app/api/files.py`）**:
-  - `file-folders` CRUD・ゴミ箱（ソフトデリート／復元／永続削除）・循環参照防止チェック、`PATCH /api/v1/files/{file_id}` による `folder_id` 移動、および `/files/trash/purge` の `folder_ids` 対応を追加。
-  - `DELETE /api/v1/files/orphans`（未使用ファイル一括ゴミ箱移動）を廃止し、`GET /api/v1/files?orphans_only=true` の未参照フィルタのみを維持。
+  - `file-folders` CRUD・ゴミ箱（ソフトデリート／復元／永続削除）・循環参照防止チェック、`POST /api/v1/files` によるファイル管理画面からの直接アップロード（説明・フォルダ指定・SHA-256 重複排除対応）、`PATCH /api/v1/files/{file_id}` による `folder_id` 移動、および `/files/trash/purge` の `folder_ids` 対応を追加。
+  - `DELETE /api/v1/files/orphans`（未使用ファイル一括ゴミ箱移動）を廃止し、`GET /api/v1/files?orphans_only=true`（未参照フィルタ）および `GET /api/v1/files?unassigned_only=true`（フォルダ未割当てフィルタ）を提供。
   - `transfer_service.py` の `SUPPORTED_FORMAT_VERSION` を `"2.4"` に更新し、`file_folders` および `stored_files.folder_id` のエクスポート／インポートと旧 `"1.0"`〜`"2.3"` との後方互換を維持。
-- **フロントエンド（`utils/fileTree.ts`, `pages/FilesPage.tsx`）**:
+- **フロントエンド（`utils/fileTree.ts`, `utils/pagination.ts`, `pages/FilesPage.tsx`）**:
   - 左ペインにフォルダ階層ツリー（「すべてのファイル」「ルート（未分類）」・再帰ツリー・ゴミ箱ドロップゾーン）を配置し、右ペインのファイル／サブフォルダ行と合わせてドラッグ＆ドロップによるフォルダ移動・ルート移動・ゴミ箱投入（`ゴミ箱` タブおよびサイドバーのドロップゾーン両対応）を実装。
+  - 検索結果の一覧表示にクライアントサイドページネーション（既定 20 件、`[10, 20, 50, 100, 200, all]` 選択ドロップダウン、前へ／次へ・ページ番号切替）を実装。
   - アクセシビリティ代替手段として、ファイル詳細モーダルの「所属フォルダ」セレクトおよびフォルダ編集モーダルの「親フォルダ」セレクトを提供。

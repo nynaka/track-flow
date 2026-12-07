@@ -845,7 +845,13 @@ export function TaskDetailPage() {
           <p className="text-xs text-slate-400">タスクに添付されたファイルはありません。</p>
         ) : (
           <ul className="divide-y divide-slate-100 rounded-xl border border-slate-200">
-            {task.attachments.map((att) => (
+            {[...task.attachments]
+              .sort(
+                (a, b) =>
+                  parseUtcTimestamp(b.created_at).getTime() -
+                    parseUtcTimestamp(a.created_at).getTime() || b.id - a.id,
+              )
+              .map((att) => (
               <li key={att.id} className="space-y-2 p-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="min-w-0 flex-1 flex flex-wrap items-baseline gap-2">
@@ -854,6 +860,9 @@ export function TaskDetailPage() {
                     </span>
                     <span className="text-xs text-slate-400">
                       {(att.file_size / 1024).toFixed(1)} KB
+                    </span>
+                    <span className="text-xs text-slate-400">
+                      アップロード: {formatJstDateTime(att.created_at)}
                     </span>
                   </div>
                   <div className="flex items-center gap-1.5">
