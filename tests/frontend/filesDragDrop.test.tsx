@@ -401,7 +401,17 @@ describe("FilesPage folder hierarchy, drag-and-drop, and trash drop", () => {
     expect(container.querySelectorAll("tr[data-file-id]")).toHaveLength(20);
     expect(container.querySelector('[data-file-id="100"]')).not.toBeNull();
     expect(container.querySelector('[data-file-id="120"]')).toBeNull();
-    expect(container.textContent).toContain("アップロード日時");
+    const headers = Array.from(container.querySelectorAll("thead th")).map((th) =>
+      th.textContent?.trim(),
+    );
+    expect(headers).toEqual([
+      "ファイル名",
+      "アップロード日時",
+      "操作",
+      "参照数",
+      "MIME/サイズ",
+      "SHA-256",
+    ]);
     expect(container.querySelector('[data-file-id="100"]')?.textContent).toContain(
       "2026/12/01 09:00:00",
     );

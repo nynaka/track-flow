@@ -1422,12 +1422,12 @@ export function FilesPage() {
                 <table className="w-full text-left text-sm">
                   <thead className="border-b border-slate-200 bg-slate-50 text-xs font-semibold text-slate-600">
                     <tr>
-                      <th className="px-4 py-3">名前</th>
-                      <th className="px-4 py-3">SHA-256</th>
-                      <th className="px-4 py-3">MIME / サイズ</th>
+                      <th className="px-4 py-3">ファイル名</th>
                       <th className="px-4 py-3">アップロード日時</th>
+                      <th className="px-4 py-3">操作</th>
                       <th className="px-4 py-3">参照数</th>
-                      <th className="px-4 py-3 text-right">操作</th>
+                      <th className="px-4 py-3">MIME/サイズ</th>
+                      <th className="px-4 py-3">SHA-256</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
@@ -1452,7 +1452,7 @@ export function FilesPage() {
                             isOver ? "bg-blue-50 ring-2 ring-inset ring-blue-500" : "hover:bg-slate-50/70"
                           }`}
                         >
-                          <td className="px-4 py-3" colSpan={5}>
+                          <td className="px-4 py-3" colSpan={2}>
                             <div className="flex items-center gap-2">
                               <GripVertical
                                 className="h-4 w-4 shrink-0 cursor-grab text-slate-300"
@@ -1471,7 +1471,7 @@ export function FilesPage() {
                               </span>
                             </div>
                           </td>
-                          <td className="px-4 py-3 text-right">
+                          <td className="px-4 py-3">
                             <div className="inline-flex items-center gap-1">
                               <button
                                 type="button"
@@ -1491,6 +1491,7 @@ export function FilesPage() {
                               </button>
                             </div>
                           </td>
+                          <td className="px-4 py-3" colSpan={3} />
                         </tr>
                       );
                     })}
@@ -1552,27 +1553,19 @@ export function FilesPage() {
                               </div>
                             </div>
                           </td>
-                          <td className="px-4 py-3 font-mono text-xs text-slate-600">
-                            <span className="inline-flex items-center gap-1">
-                              {f.sha256_hash.slice(0, 12)}...
-                              <button
-                                type="button"
-                                onClick={() => navigator.clipboard?.writeText(f.sha256_hash)}
-                                aria-label="ハッシュをコピー"
-                                className="rounded p-0.5 text-slate-400 hover:text-slate-700"
-                              >
-                                <Copy className="h-3.5 w-3.5" />
-                              </button>
-                            </span>
-                          </td>
-                          <td className="px-4 py-3 text-xs text-slate-600">
-                            <div>{f.content_type}</div>
-                            <div>{(f.file_size / 1024).toFixed(1)} KB</div>
-                          </td>
                           <td className="px-4 py-3 text-xs text-slate-600 whitespace-nowrap">
                             {formatJstDateTime(f.created_at)}
                           </td>
-                          <td className="px-4 py-3">
+                          <td className="px-4 py-3 whitespace-nowrap">
+                            <a
+                              href={api.getFileDownloadUrl(f.id, f.original_filename)}
+                              className="inline-flex items-center gap-1 rounded-md bg-blue-50 px-2.5 py-1 text-xs font-medium text-blue-700 hover:bg-blue-100"
+                            >
+                              <Download className="h-3.5 w-3.5" />
+                              DL
+                            </a>
+                          </td>
+                          <td className="px-4 py-3 whitespace-nowrap">
                             <button
                               type="button"
                               onClick={() => void openDetailModal(f.id)}
@@ -1585,14 +1578,22 @@ export function FilesPage() {
                               {f.reference_count} 件
                             </button>
                           </td>
-                          <td className="px-4 py-3 text-right">
-                            <a
-                              href={api.getFileDownloadUrl(f.id, f.original_filename)}
-                              className="inline-flex items-center gap-1 rounded-md bg-blue-50 px-2.5 py-1 text-xs font-medium text-blue-700 hover:bg-blue-100"
-                            >
-                              <Download className="h-3.5 w-3.5" />
-                              DL
-                            </a>
+                          <td className="px-4 py-3 text-xs text-slate-600">
+                            <div>{f.content_type}</div>
+                            <div>{(f.file_size / 1024).toFixed(1)} KB</div>
+                          </td>
+                          <td className="px-4 py-3 font-mono text-xs text-slate-600">
+                            <span className="inline-flex items-center gap-1">
+                              {f.sha256_hash.slice(0, 12)}...
+                              <button
+                                type="button"
+                                onClick={() => navigator.clipboard?.writeText(f.sha256_hash)}
+                                aria-label="ハッシュをコピー"
+                                className="rounded p-0.5 text-slate-400 hover:text-slate-700"
+                              >
+                                <Copy className="h-3.5 w-3.5" />
+                              </button>
+                            </span>
                           </td>
                         </tr>
                       );
