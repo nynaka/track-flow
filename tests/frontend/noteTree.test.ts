@@ -2,8 +2,11 @@ import { describe, expect, it } from "vitest";
 import type { NoteFolder, NoteSummary } from "../../src/frontend/src/types/api";
 import {
   MAX_SIDEBAR_WIDTH,
+  MIN_NOTES_PANE_HEIGHT,
   MIN_SIDEBAR_WIDTH,
+  NOTES_PANE_BOTTOM_OFFSET,
   buildNoteTree,
+  calculateNotesPaneHeight,
   canDropOnFolder,
   clampSidebarWidth,
   collectFolderDescendantIds,
@@ -96,5 +99,14 @@ describe("noteTree utilities", () => {
     expect(canDropOnFolder({ kind: "folder", id: 3 }, null, sampleFolders, sampleNotes)).toBe(true);
     expect(canDropOnFolder({ kind: "folder", id: 3 }, 1, sampleFolders, sampleNotes)).toBe(true);
     expect(canDropOnFolder({ kind: "folder", id: 3 }, 2, sampleFolders, sampleNotes)).toBe(false);
+  });
+
+  it("calculates dynamic notes pane height leaving a fixed bottom offset from viewport", () => {
+    expect(calculateNotesPaneHeight(900, 180)).toBe(900 - 180 - NOTES_PANE_BOTTOM_OFFSET);
+    expect(calculateNotesPaneHeight(1200, 200.7)).toBe(
+      Math.floor(1200 - 200.7 - NOTES_PANE_BOTTOM_OFFSET),
+    );
+    // Clamps to minimum height on very short viewports
+    expect(calculateNotesPaneHeight(400, 200)).toBe(MIN_NOTES_PANE_HEIGHT);
   });
 });

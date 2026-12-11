@@ -51,6 +51,7 @@ import {
   type NoteFolderTreeNode,
   type NoteTreeDragItem,
   buildNoteTree,
+  calculateNotesPaneHeight,
   canDropOnFolder,
   clampSidebarWidth,
   collectFolderDescendantIds,
@@ -98,7 +99,7 @@ export function NotesPage() {
   const [loadingTree, setLoadingTree] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [keyword, setKeyword] = useState("");
-  const [collapsed, setCollapsed] = useState<Set<number>>(new Set());
+  const [expanded, setExpanded] = useState<Set<number>>(new Set());
 
   // Selected note & editor state
   const [selectedNoteId, setSelectedNoteId] = useState<number | null>(null);
@@ -128,9 +129,10 @@ export function NotesPage() {
   const [moving, setMoving] = useState(false);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
 
-  // Resizable split pane state
+  // Resizable split pane & dynamic viewport height state
   const [sidebarWidth, setSidebarWidth] = useState<number>(loadInitialSidebarWidth);
   const [isResizing, setIsResizing] = useState(false);
+  const [paneHeight, setPaneHeight] = useState<number | null>(null);
   const containerRef = useRef<HTMLDivElement>(null);
 
   // Knowledge action candidates for notes (manual reflection)
@@ -231,6 +233,15 @@ export function NotesPage() {
       setSelectedNote(detail);
       setSelectedNoteId(detail.id);
       setMode("view");
+      if (detail.ancestors.length > 0) {
+        setExpanded((prev) => {
+          const next = new Set(prev);
+          for (const anc of detail.ancestors) {
+            next.add(anc.id);
+          }
+          return next;
+        });
+      }
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "ノートの取得に失敗しました。");
     } finally {
@@ -295,6 +306,33 @@ export function NotesPage() {
     }
   }, [sidebarWidth, isResizing]);
 
+  // Dynamically size split-pane height so its bottom stays a fixed distance above viewport bottom
+  const updatePaneHeight = useCallback(() => {
+    const el = containerRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    setPaneHeight(calculateNotesPaneHeight(window.innerHeight, rect.top));
+  }, []);
+
+  useEffect(() => {
+    if (activeTab !== "notes") return;
+    updatePaneHeight();
+    const rafId = window.requestAnimationFrame(updatePaneHeight);
+    window.addEventListener("resize", updatePaneHeight);
+    return () => {
+      window.cancelAnimationFrame(rafId);
+      window.removeEventListener("resize", updatePaneHeight);
+    };
+  }, [
+    activeTab,
+    updatePaneHeight,
+    showCandidates,
+    noteCandidates.length,
+    error,
+    statusMessage,
+    loadingTree,
+  ]);
+
   const filtered = useMemo(
     () => filterNoteTree(folders, notes, keyword),
     [folders, notes, keyword],
@@ -325,13 +363,28 @@ export function NotesPage() {
     return folderOptions.filter((opt) => !forbiddenIds.has(opt.id));
   }, [folderModal, folderOptions, folders]);
 
-  const toggleCollapse = (folderId: number) => {
-    setCollapsed((prev) => {
+  const toggleExpand = (folderId: number) => {
+    setExpanded((prev) => {
       const next = new Set(prev);
       if (next.has(folderId)) next.delete(folderId);
       else next.add(folderId);
       return next;
     });
+  };
+
+  const hasFolders = folders.length > 0;
+  const allFoldersExpanded = useMemo(
+    () => hasFolders && folders.every((f) => expanded.has(f.id)),
+    [hasFolders, folders, expanded],
+  );
+
+  const handleToggleExpandAll = () => {
+    if (!hasFolders) return;
+    if (allFoldersExpanded) {
+      setExpanded(new Set());
+    } else {
+      setExpanded(new Set(folders.map((f) => f.id)));
+    }
   };
 
   const startCreateNote = (folderId: number | null) => {
@@ -342,9 +395,9 @@ export function NotesPage() {
     setActiveHelpTab(null);
     setMode("create");
     if (folderId !== null) {
-      setCollapsed((prev) => {
+      setExpanded((prev) => {
         const next = new Set(prev);
-        next.delete(folderId);
+        next.add(folderId);
         return next;
       });
     }
@@ -441,9 +494,9 @@ export function NotesPage() {
           parent_id: folderModal.parentId,
         });
         if (folderModal.parentId !== null) {
-          setCollapsed((prev) => {
+          setExpanded((prev) => {
             const next = new Set(prev);
-            next.delete(folderModal.parentId!);
+            next.add(folderModal.parentId!);
             return next;
           });
         }
@@ -454,9 +507,9 @@ export function NotesPage() {
           parent_id: nextParentId,
         });
         if (nextParentId !== null) {
-          setCollapsed((prev) => {
+          setExpanded((prev) => {
             const next = new Set(prev);
-            next.delete(nextParentId);
+            next.add(nextParentId);
             return next;
           });
         }
@@ -505,9 +558,9 @@ export function NotesPage() {
         );
       }
       if (targetFolderId !== null) {
-        setCollapsed((prev) => {
+        setExpanded((prev) => {
           const next = new Set(prev);
-          next.delete(targetFolderId);
+          next.add(targetFolderId);
           return next;
         });
       }
@@ -817,7 +870,7 @@ export function NotesPage() {
   };
 
   const renderFolderNode = (node: NoteFolderTreeNode, depth: number) => {
-    const isCollapsed = collapsed.has(node.folder.id) && !keyword.trim();
+    const isCollapsed = !expanded.has(node.folder.id) && !keyword.trim();
     const isDragging = draggingItem?.kind === "folder" && draggingItem.id === node.folder.id;
     const isDropTarget = dropTarget?.kind === "folder" && dropTarget.id === node.folder.id;
     return (
@@ -845,7 +898,7 @@ export function NotesPage() {
           />
           <button
             type="button"
-            onClick={() => toggleCollapse(node.folder.id)}
+            onClick={() => toggleExpand(node.folder.id)}
             className="flex min-w-0 flex-1 items-center gap-1 text-left font-medium focus-visible:outline-2 focus-visible:outline-blue-600"
           >
             {isCollapsed ? (
@@ -1296,13 +1349,18 @@ export function NotesPage() {
       ) : (
         <div
           ref={containerRef}
-          className="flex min-h-[580px] flex-col overflow-clip rounded-xl border border-slate-200 bg-white shadow-xs md:flex-row"
+          style={
+            paneHeight !== null
+              ? ({ ["--notes-pane-h" as string]: `${paneHeight}px` })
+              : undefined
+          }
+          className="flex min-h-[360px] flex-col overflow-clip rounded-xl border border-slate-200 bg-white shadow-xs md:h-[var(--notes-pane-h,calc(100vh-220px))] md:flex-row"
         >
         {/* Left Pane: Folder & Note Tree */}
         <aside
           aria-label="ノートフォルダツリー"
           style={{ ["--sidebar-w" as string]: `${sidebarWidth}px` }}
-          className="flex w-full shrink-0 flex-col border-b border-slate-200 bg-slate-50/70 md:w-[var(--sidebar-w)] md:border-b-0"
+          className="flex min-h-0 w-full shrink-0 flex-col border-b border-slate-200 bg-slate-50/70 md:w-[var(--sidebar-w)] md:border-b-0"
         >
           <div className="border-b border-slate-200 p-3 space-y-2">
             <div className="relative">
@@ -1328,6 +1386,28 @@ export function NotesPage() {
                   <X className="h-3.5 w-3.5" aria-hidden="true" />
                 </button>
               )}
+            </div>
+            <div className="flex items-center justify-between gap-2 pt-0.5">
+              <span className="text-[11px] font-medium text-slate-600">
+                フォルダ全開き / 全閉じ
+              </span>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={allFoldersExpanded}
+                aria-label="フォルダをすべて展開または折りたたむ"
+                disabled={!hasFolders}
+                onClick={handleToggleExpandAll}
+                className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600 disabled:cursor-not-allowed disabled:opacity-40 ${
+                  allFoldersExpanded ? "bg-blue-600" : "bg-slate-300"
+                }`}
+              >
+                <span
+                  className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow-xs transition-transform ${
+                    allFoldersExpanded ? "translate-x-[20px]" : "translate-x-[2px]"
+                  }`}
+                />
+              </button>
             </div>
           </div>
 
@@ -1393,7 +1473,7 @@ export function NotesPage() {
         />
 
         {/* Right Pane: Viewer / Editor */}
-        <section className="flex min-w-0 flex-1 flex-col bg-white p-5">
+        <section className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto bg-white p-5">
           {mode === "create" || mode === "edit" ? (
             <form onSubmit={handleSaveNote} className="flex flex-1 flex-col space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-3">
@@ -1517,8 +1597,8 @@ export function NotesPage() {
                     value={draftContent}
                     onChange={setDraftContent}
                     rows={20}
-                    textareaClassName="min-h-[55vh] lg:min-h-[62vh] resize-y"
-                    previewClassName="min-h-[55vh] lg:min-h-[62vh]"
+                    textareaClassName="min-h-[300px] resize-y"
+                    previewClassName="min-h-[300px]"
                   />
                 </div>
                 {activeHelpTab && (

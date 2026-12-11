@@ -84,6 +84,16 @@ describe("NotesPage drag-and-drop nesting and folder parent editing", () => {
     });
   }
 
+  async function toggleExpandAllFolders() {
+    const toggle = container.querySelector<HTMLButtonElement>(
+      'button[role="switch"][aria-label="フォルダをすべて展開または折りたたむ"]',
+    );
+    expect(toggle).not.toBeNull();
+    await act(async () => {
+      toggle!.click();
+    });
+  }
+
   it("moves a note into a folder via drag-and-drop", async () => {
     await renderNotesPage();
     const updateNoteSpy = vi
@@ -113,6 +123,7 @@ describe("NotesPage drag-and-drop nesting and folder parent editing", () => {
 
   it("moves a nested note to the root drop zone via drag-and-drop", async () => {
     await renderNotesPage();
+    await toggleExpandAllFolders();
     const updateNoteSpy = vi
       .spyOn(api, "updateNote")
       .mockResolvedValue(makeNoteDetail({ ...initialNotes[1], folder_id: null }, []));
@@ -144,6 +155,7 @@ describe("NotesPage drag-and-drop nesting and folder parent editing", () => {
 
   it("moves a folder into another folder and blocks circular drops into descendants", async () => {
     await renderNotesPage();
+    await toggleExpandAllFolders();
     const updateFolderSpy = vi
       .spyOn(api, "updateNoteFolder")
       .mockResolvedValue({ ...initialFolders[2], parent_id: 1 });
@@ -184,6 +196,7 @@ describe("NotesPage drag-and-drop nesting and folder parent editing", () => {
 
   it("rolls back optimistic update and shows error when move API fails", async () => {
     await renderNotesPage();
+    await toggleExpandAllFolders();
     vi.spyOn(api, "updateNoteFolder").mockRejectedValue(
       new ApiError(400, "CIRCULAR_REFERENCE", "移動に失敗しました"),
     );
@@ -241,5 +254,42 @@ describe("NotesPage drag-and-drop nesting and folder parent editing", () => {
     });
 
     expect(updateFolderSpy).toHaveBeenCalledWith(2, { name: "Engineering", parent_id: 1 });
+  });
+
+  it("collapses folder tree by default and toggles expand-all / collapse-all with switch", async () => {
+    await renderNotesPage();
+
+    const toggle = container.querySelector<HTMLButtonElement>(
+      'button[role="switch"][aria-label="フォルダをすべて展開または折りたたむ"]',
+    );
+    expect(toggle).not.toBeNull();
+    expect(toggle!.getAttribute("aria-checked")).toBe("false");
+
+    // Top-level folders and root note are visible, nested folder/note are collapsed by default
+    expect(container.querySelector('[data-folder-id="2"]')).not.toBeNull();
+    expect(container.querySelector('[data-note-id="10"]')).not.toBeNull();
+    expect(container.querySelector('[data-folder-id="3"]')).toBeNull();
+    expect(container.querySelector('[data-note-id="11"]')).toBeNull();
+
+    // Toggle ON -> expands all folders
+    await toggleExpandAllFolders();
+    expect(toggle!.getAttribute("aria-checked")).toBe("true");
+    expect(container.querySelector('[data-folder-id="3"]')).not.toBeNull();
+    expect(container.querySelector('[data-note-id="11"]')).not.toBeNull();
+
+    // Toggle OFF -> collapses all folders
+    await toggleExpandAllFolders();
+    expect(toggle!.getAttribute("aria-checked")).toBe("false");
+    expect(container.querySelector('[data-folder-id="3"]')).toBeNull();
+    expect(container.querySelector('[data-note-id="11"]')).toBeNull();
+  });
+
+  it("sets dynamic pane height CSS variable based on viewport height", async () => {
+    await renderNotesPage();
+    const aside = container.querySelector<HTMLElement>('aside[aria-label="ノートフォルダツリー"]');
+    const paneContainer = aside?.parentElement;
+    expect(paneContainer).not.toBeNull();
+    const paneHeightVar = paneContainer!.style.getPropertyValue("--notes-pane-h");
+    expect(paneHeightVar).toMatch(/^\d+px$/);
   });
 });

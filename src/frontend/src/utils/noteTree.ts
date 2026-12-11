@@ -3,6 +3,17 @@ import type { NoteFolder, NoteSummary } from "../types/api";
 export const MIN_SIDEBAR_WIDTH = 180;
 export const MAX_SIDEBAR_WIDTH = 560;
 export const DEFAULT_SIDEBAR_WIDTH = 280;
+export const MIN_NOTES_PANE_HEIGHT = 360;
+export const NOTES_PANE_BOTTOM_OFFSET = 24;
+
+export function calculateNotesPaneHeight(
+  viewportHeight: number,
+  containerTop: number,
+  bottomOffset = NOTES_PANE_BOTTOM_OFFSET,
+  minHeight = MIN_NOTES_PANE_HEIGHT,
+): number {
+  return Math.max(minHeight, Math.floor(viewportHeight - containerTop - bottomOffset));
+}
 
 export interface NoteFolderTreeNode {
   folder: NoteFolder;
