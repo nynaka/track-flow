@@ -452,4 +452,53 @@ describe("FilesPage folder hierarchy, drag-and-drop, and trash drop", () => {
 
     expect(container.querySelectorAll("tr[data-file-id]")).toHaveLength(25);
   });
+
+  it("resizes folder tree sidebar via keyboard/double-click and persists width in localStorage", async () => {
+    window.localStorage.removeItem("track_flow_files_sidebar_width");
+    vi.spyOn(api, "listFileFolders").mockResolvedValue([
+      {
+        id: 1,
+        parent_id: null,
+        name: "とても長い名前のプロジェクト設計ドキュメント格納用フォルダ",
+        created_at: "2026-12-01T00:00:00Z",
+        updated_at: "2026-12-01T00:00:00Z",
+      },
+    ]);
+    vi.spyOn(api, "listFiles").mockResolvedValue([]);
+
+    await act(async () => {
+      root.render(
+        <MemoryRouter>
+          <FilesPage />
+        </MemoryRouter>,
+      );
+    });
+    await flush();
+
+    const separator = container.querySelector<HTMLDivElement>(
+      '[role="separator"][aria-label="フォルダツリーとファイル一覧の境界をリサイズ"]',
+    );
+    expect(separator).not.toBeNull();
+    expect(separator!.getAttribute("aria-valuenow")).toBe("280");
+
+    // Folder button has full name tooltip
+    const folderBtn = container.querySelector<HTMLButtonElement>(
+      'button[title="とても長い名前のプロジェクト設計ドキュメント格納用フォルダ"]',
+    );
+    expect(folderBtn).not.toBeNull();
+
+    // ArrowRight widens sidebar by 20px and persists to localStorage
+    await act(async () => {
+      separator!.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
+    });
+    expect(separator!.getAttribute("aria-valuenow")).toBe("300");
+    expect(window.localStorage.getItem("track_flow_files_sidebar_width")).toBe("300");
+
+    // Double-click resets back to default width (280px)
+    await act(async () => {
+      separator!.dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
+    });
+    expect(separator!.getAttribute("aria-valuenow")).toBe("280");
+    expect(window.localStorage.getItem("track_flow_files_sidebar_width")).toBe("280");
+  });
 });

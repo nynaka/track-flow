@@ -17,7 +17,7 @@ import {
   Upload,
   X,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { api, ApiError } from "../api/client";
 import { MarkdownEditor } from "../components/MarkdownEditor";
@@ -31,9 +31,13 @@ import type {
 } from "../types/api";
 import { formatJstDateTime } from "../utils/datetime";
 import {
+  DEFAULT_FILE_SIDEBAR_WIDTH,
+  MAX_FILE_SIDEBAR_WIDTH,
+  MIN_FILE_SIDEBAR_WIDTH,
   buildFileFolderSelectOptions,
   buildFileTree,
   canDropOnFileFolder,
+  clampFileSidebarWidth,
   collectFileFolderDescendantIds,
   countFileFolderDescendants,
   getFileFolderAncestors,
@@ -62,6 +66,20 @@ type FolderScope = "all" | "root" | number;
 type DropTarget = { kind: "root" } | { kind: "folder"; id: number } | { kind: "trash" };
 
 const DRAG_MIME = "application/x-track-flow-file-tree";
+const FILE_SIDEBAR_WIDTH_STORAGE_KEY = "track_flow_files_sidebar_width";
+
+function loadInitialSidebarWidth(): number {
+  try {
+    const raw = window.localStorage.getItem(FILE_SIDEBAR_WIDTH_STORAGE_KEY);
+    if (!raw) return DEFAULT_FILE_SIDEBAR_WIDTH;
+    const parsed = Number(raw);
+    return Number.isFinite(parsed)
+      ? clampFileSidebarWidth(parsed)
+      : DEFAULT_FILE_SIDEBAR_WIDTH;
+  } catch {
+    return DEFAULT_FILE_SIDEBAR_WIDTH;
+  }
+}
 
 function serializeDragItem(item: FileTreeDragItem): string {
   return JSON.stringify(item);
@@ -91,6 +109,9 @@ export function FilesPage() {
   const [selectedTrashFolderIds, setSelectedTrashFolderIds] = useState<Set<number>>(new Set());
 
   // Navigation & filter state
+  const layoutContainerRef = useRef<HTMLDivElement | null>(null);
+  const [sidebarWidth, setSidebarWidth] = useState<number>(loadInitialSidebarWidth);
+  const [isResizing, setIsResizing] = useState(false);
   const [selectedScope, setSelectedScope] = useState<FolderScope>("all");
   const [expandedFolderIds, setExpandedFolderIds] = useState<Set<number>>(new Set());
   const [q, setQ] = useState("");
@@ -792,6 +813,7 @@ export function FilesPage() {
           <button
             type="button"
             onClick={() => setSelectedScope(folder.id)}
+            title={folder.name}
             className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
           >
             {isSelected || isExpanded ? (
@@ -815,7 +837,7 @@ export function FilesPage() {
             </span>
           </button>
 
-          <div className="flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100">
+          <div className="hidden shrink-0 items-center gap-0.5 group-hover:flex group-focus-within:flex">
             <button
               type="button"
               onClick={(e) => {
@@ -872,11 +894,48 @@ export function FilesPage() {
     );
   };
 
+  // Mouse drag resizing for folder tree / file list divider
+  useEffect(() => {
+    if (!isResizing) return;
+
+    const handleMouseMove = (e: MouseEvent) => {
+      const rect = layoutContainerRef.current?.getBoundingClientRect();
+      if (!rect) return;
+      const nextWidth = clampFileSidebarWidth(e.clientX - rect.left);
+      setSidebarWidth(nextWidth);
+    };
+
+    const handleMouseUp = () => {
+      setIsResizing(false);
+    };
+
+    window.addEventListener("mousemove", handleMouseMove);
+    window.addEventListener("mouseup", handleMouseUp);
+    return () => {
+      window.removeEventListener("mousemove", handleMouseMove);
+      window.removeEventListener("mouseup", handleMouseUp);
+    };
+  }, [isResizing]);
+
+  useEffect(() => {
+    if (!isResizing) {
+      try {
+        window.localStorage.setItem(FILE_SIDEBAR_WIDTH_STORAGE_KEY, String(sidebarWidth));
+      } catch {
+        // ignore storage failure
+      }
+    }
+  }, [sidebarWidth, isResizing]);
+
   const isTrashDropOver = dropTarget?.kind === "trash";
   const isRootDropOver = dropTarget?.kind === "root";
 
   return (
-    <div className={`space-y-5 ${draggingItem ? "select-none" : ""}`}>
+    <div
+      className={`space-y-5 ${draggingItem ? "select-none" : ""} ${
+        isResizing ? "select-none cursor-col-resize" : ""
+      }`}
+    >
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="min-w-0 flex-1">
           <h1 className="text-2xl font-bold text-slate-900">ファイル管理</h1>
@@ -1184,11 +1243,15 @@ export function FilesPage() {
           )}
         </div>
       ) : (
-        <div className="grid grid-cols-1 gap-5 lg:grid-cols-[260px_minmax(0,1fr)] items-start">
+        <div
+          ref={layoutContainerRef}
+          className="flex flex-col gap-5 lg:flex-row lg:items-stretch lg:gap-0"
+        >
           {/* Left Sidebar: Folder Tree */}
           <aside
             aria-label="フォルダ階層"
-            className="rounded-xl border border-slate-200 bg-white p-3 shadow-xs space-y-2"
+            style={{ ["--file-sidebar-w" as string]: `${sidebarWidth}px` }}
+            className="w-full shrink-0 rounded-xl border border-slate-200 bg-white p-3 shadow-xs space-y-2 lg:w-[var(--file-sidebar-w)] lg:self-start"
           >
             <div className="flex items-center justify-between px-1">
               <h2 className="text-xs font-bold uppercase tracking-wider text-slate-500">
@@ -1289,8 +1352,46 @@ export function FilesPage() {
             </div>
           </aside>
 
+          {/* Draggable Resizer Handle (Desktop) */}
+          <div
+            role="separator"
+            aria-orientation="vertical"
+            aria-label="フォルダツリーとファイル一覧の境界をリサイズ"
+            aria-valuemin={MIN_FILE_SIDEBAR_WIDTH}
+            aria-valuemax={MAX_FILE_SIDEBAR_WIDTH}
+            aria-valuenow={sidebarWidth}
+            tabIndex={0}
+            title="ドラッグで幅を変更（ダブルクリックで初期幅に戻す）"
+            onMouseDown={() => setIsResizing(true)}
+            onDoubleClick={() => setSidebarWidth(DEFAULT_FILE_SIDEBAR_WIDTH)}
+            onKeyDown={(e) => {
+              if (e.key === "ArrowLeft") {
+                e.preventDefault();
+                setSidebarWidth((w) => clampFileSidebarWidth(w - 20));
+              } else if (e.key === "ArrowRight") {
+                e.preventDefault();
+                setSidebarWidth((w) => clampFileSidebarWidth(w + 20));
+              } else if (e.key === "Home") {
+                e.preventDefault();
+                setSidebarWidth(MIN_FILE_SIDEBAR_WIDTH);
+              } else if (e.key === "End") {
+                e.preventDefault();
+                setSidebarWidth(MAX_FILE_SIDEBAR_WIDTH);
+              }
+            }}
+            className="group hidden w-4 shrink-0 cursor-col-resize items-stretch justify-center px-1.5 focus-visible:outline-none lg:flex"
+          >
+            <div
+              className={`w-1 rounded-full transition-colors ${
+                isResizing
+                  ? "bg-blue-500"
+                  : "bg-slate-200 group-hover:bg-blue-400 group-focus-visible:bg-blue-500"
+              }`}
+            />
+          </div>
+
           {/* Right Main Area: Filters + Breadcrumb + Subfolders + Files */}
-          <div className="min-w-0 space-y-4">
+          <div className="min-w-0 flex-1 space-y-4">
             {/* Filters */}
             <div className="flex flex-wrap items-end gap-3 rounded-xl border border-slate-200 bg-white p-4 shadow-xs">
               <div className="flex-1 min-w-[200px]">

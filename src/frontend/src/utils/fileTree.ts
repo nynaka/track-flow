@@ -1,5 +1,17 @@
 import type { FileFolder, StoredFile } from "../types/api";
 
+export const MIN_FILE_SIDEBAR_WIDTH = 200;
+export const MAX_FILE_SIDEBAR_WIDTH = 640;
+export const DEFAULT_FILE_SIDEBAR_WIDTH = 280;
+
+export function clampFileSidebarWidth(
+  width: number,
+  min = MIN_FILE_SIDEBAR_WIDTH,
+  max = MAX_FILE_SIDEBAR_WIDTH,
+): number {
+  return Math.min(max, Math.max(min, Math.round(width)));
+}
+
 export interface FileFolderTreeNode {
   folder: FileFolder;
   folders: FileFolderTreeNode[];

@@ -1,9 +1,13 @@
 import { describe, expect, it } from "vitest";
 import type { FileFolder, StoredFile } from "../../src/frontend/src/types/api";
 import {
+  DEFAULT_FILE_SIDEBAR_WIDTH,
+  MAX_FILE_SIDEBAR_WIDTH,
+  MIN_FILE_SIDEBAR_WIDTH,
   buildFileFolderSelectOptions,
   buildFileTree,
   canDropOnFileFolder,
+  clampFileSidebarWidth,
   collectFileFolderDescendantIds,
   countFileFolderDescendants,
   filterStoredFiles,
@@ -130,5 +134,12 @@ describe("fileTree utils", () => {
     expect(
       filterStoredFiles(detailedFiles, folders, "root", { scopeFolderId: 2 }).map((f) => f.id),
     ).toEqual([]);
+  });
+
+  it("clamps file sidebar width within min/max bounds", () => {
+    expect(clampFileSidebarWidth(100)).toBe(MIN_FILE_SIDEBAR_WIDTH);
+    expect(clampFileSidebarWidth(900)).toBe(MAX_FILE_SIDEBAR_WIDTH);
+    expect(clampFileSidebarWidth(345.6)).toBe(346);
+    expect(clampFileSidebarWidth(DEFAULT_FILE_SIDEBAR_WIDTH)).toBe(DEFAULT_FILE_SIDEBAR_WIDTH);
   });
 });
