@@ -6,7 +6,10 @@ import {
   canDropOnFileFolder,
   collectFileFolderDescendantIds,
   countFileFolderDescendants,
+  filterStoredFiles,
+  getFileDisplayPath,
   getFileFolderAncestors,
+  getFileFolderPathLabel,
 } from "../../src/frontend/src/utils/fileTree";
 
 const folders: FileFolder[] = [
@@ -88,5 +91,44 @@ describe("fileTree utils", () => {
     expect(getFileFolderAncestors(3, folders).map((f) => f.name)).toEqual(["Specs", "API"]);
     const options = buildFileFolderSelectOptions(folders, new Set([2, 3]));
     expect(options).toEqual([{ id: 1, label: "Archive" }]);
+  });
+
+  it("formats folder path labels and file display paths", () => {
+    expect(getFileFolderPathLabel(null, folders)).toBe("ルート");
+    expect(getFileFolderPathLabel(2, folders)).toBe("Specs");
+    expect(getFileFolderPathLabel(3, folders)).toBe("Specs / API");
+    expect(getFileFolderPathLabel(999, folders, "未分類")).toBe("未分類");
+
+    expect(getFileDisplayPath(files[0], folders)).toBe("root.txt");
+    expect(getFileDisplayPath(files[1], folders)).toBe("Specs / overview.pdf");
+    expect(getFileDisplayPath(files[2], folders)).toBe("Specs / API / openapi.yaml");
+  });
+
+  it("filters stored files by filename, description, folder path, hash and optional folder scope", () => {
+    const detailedFiles: StoredFile[] = [
+      { ...files[0], description: "初期メモ" },
+      { ...files[1], description: "アーキテクチャ設計書" },
+      { ...files[2], description: "REST エンドポイント定義" },
+    ];
+
+    // Empty query returns all
+    expect(filterStoredFiles(detailedFiles, folders, "   ").map((f) => f.id)).toEqual([10, 11, 12]);
+
+    // Case-insensitive filename + folder path AND search
+    expect(filterStoredFiles(detailedFiles, folders, "specs yaml").map((f) => f.id)).toEqual([12]);
+
+    // Full-width space separator + description match
+    expect(filterStoredFiles(detailedFiles, folders, "Specs　設計書").map((f) => f.id)).toEqual([11]);
+
+    // Hash prefix match
+    expect(filterStoredFiles(detailedFiles, folders, "aaaa").map((f) => f.id)).toEqual([10]);
+
+    // Scoped to folder 2 (includes descendant folder 3)
+    expect(
+      filterStoredFiles(detailedFiles, folders, "", { scopeFolderId: 2 }).map((f) => f.id),
+    ).toEqual([11, 12]);
+    expect(
+      filterStoredFiles(detailedFiles, folders, "root", { scopeFolderId: 2 }).map((f) => f.id),
+    ).toEqual([]);
   });
 });

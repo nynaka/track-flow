@@ -14,6 +14,7 @@ import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom"
 import { api, ApiError } from "../api/client";
 import { ArchiveStateSelect } from "../components/ArchiveStateBadge";
 import { CommentTagBadges, CommentTagSelector } from "../components/CommentTagSelector";
+import { FilePickerField } from "../components/FilePickerModal";
 import { MarkdownEditor } from "../components/MarkdownEditor";
 import { MarkdownView } from "../components/MarkdownView";
 import { PrioritySelect } from "../components/PriorityBadge";
@@ -23,6 +24,7 @@ import { WorkItemModal } from "../components/WorkItemModal";
 import type {
   ArchiveState,
   CommentTag,
+  FileFolder,
   Priority,
   Retrospective,
   StoredFile,
@@ -94,6 +96,8 @@ export function TaskDetailPage() {
   const [uploadDesc, setUploadDesc] = useState("");
   const [uploading, setUploading] = useState(false);
   const [existingFiles, setExistingFiles] = useState<StoredFile[]>([]);
+  const [fileFolders, setFileFolders] = useState<FileFolder[]>([]);
+  const [loadingFilePicker, setLoadingFilePicker] = useState(false);
   const [linkFileId, setLinkFileId] = useState<string>("");
   const [linkDesc, setLinkDesc] = useState("");
   const [editingAttId, setEditingAttId] = useState<number | null>(null);
@@ -132,6 +136,22 @@ export function TaskDetailPage() {
     setNoticeLink(null);
     void loadData();
   }, [loadData]);
+
+  const refreshFilePickerData = useCallback(async () => {
+    setLoadingFilePicker(true);
+    try {
+      const [files, folders] = await Promise.all([
+        api.listFiles(),
+        api.listFileFolders().catch(() => [] as FileFolder[]),
+      ]);
+      setExistingFiles(files);
+      setFileFolders(folders);
+    } catch {
+      // Keep previously loaded list if refresh fails
+    } finally {
+      setLoadingFilePicker(false);
+    }
+  }, []);
 
   const loadRetrospectives = useCallback(async () => {
     if (!Number.isFinite(numericId)) return;
@@ -809,19 +829,15 @@ export function TaskDetailPage() {
             <div className="text-xs font-semibold text-slate-700">
               アップロード済みファイルを再利用リンク
             </div>
-            <select
-              value={linkFileId}
-              onChange={(e) => setLinkFileId(e.target.value)}
-              aria-label="既存ファイル選択"
-              className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
-            >
-              <option value="">ファイルを選択...</option>
-              {existingFiles.map((f) => (
-                <option key={f.id} value={f.id}>
-                  {f.original_filename} ({f.sha256_hash.slice(0, 8)}...)
-                </option>
-              ))}
-            </select>
+            <FilePickerField
+              files={existingFiles}
+              folders={fileFolders}
+              selectedFileId={linkFileId}
+              onChange={setLinkFileId}
+              onOpenPicker={() => void refreshFilePickerData()}
+              loading={loadingFilePicker}
+              ariaLabel="既存ファイル選択"
+            />
             <MarkdownEditor
               label="説明（Markdown 対応）"
               placeholder="このタスクでの説明（Markdown 形式で数行記述できます）"

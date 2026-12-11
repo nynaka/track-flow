@@ -12,11 +12,12 @@ import {
 } from "lucide-react";
 import { useEffect, useState } from "react";
 import { api, ApiError } from "../api/client";
-import type { CommentTag, Priority, StoredFile, WorkItemDetail } from "../types/api";
+import type { CommentTag, FileFolder, Priority, StoredFile, WorkItemDetail } from "../types/api";
 import { formatJstDateTime, parseUtcTimestamp } from "../utils/datetime";
 import { PRIORITIES, getPriorityLabel } from "../utils/priority";
 import { openWorkItemPopout } from "../utils/workItemPopout";
 import { CommentTagBadges, CommentTagSelector } from "./CommentTagSelector";
+import { FilePickerField } from "./FilePickerModal";
 import { MarkdownEditor } from "./MarkdownEditor";
 import { MarkdownHelpPanel, type MarkdownHelpTab } from "./MarkdownHelpPanel";
 import { MarkdownView } from "./MarkdownView";
@@ -52,6 +53,8 @@ export function WorkItemModal({
   const [uploadDesc, setUploadDesc] = useState("");
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [existingFiles, setExistingFiles] = useState<StoredFile[]>([]);
+  const [fileFolders, setFileFolders] = useState<FileFolder[]>([]);
+  const [loadingFilePicker, setLoadingFilePicker] = useState(false);
   const [linkFileId, setLinkFileId] = useState<string>("");
   const [linkDesc, setLinkDesc] = useState("");
   const [editingAttId, setEditingAttId] = useState<number | null>(null);
@@ -78,6 +81,22 @@ export function WorkItemModal({
   useEffect(() => {
     api.listFiles().then(setExistingFiles).catch(() => {});
   }, []);
+
+  const refreshFilePickerData = async () => {
+    setLoadingFilePicker(true);
+    try {
+      const [files, folders] = await Promise.all([
+        api.listFiles(),
+        api.listFileFolders().catch(() => [] as FileFolder[]),
+      ]);
+      setExistingFiles(files);
+      setFileFolders(folders);
+    } catch {
+      // Keep previously loaded list if refresh fails
+    } finally {
+      setLoadingFilePicker(false);
+    }
+  };
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -403,18 +422,15 @@ export function WorkItemModal({
 
               <div className="space-y-2">
                 <div className="text-xs font-semibold text-slate-700">アップロード済みファイルを再利用リンク</div>
-                <select
-                  value={linkFileId}
-                  onChange={(e) => setLinkFileId(e.target.value)}
-                  className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
-                >
-                  <option value="">ファイルを選択...</option>
-                  {existingFiles.map((f) => (
-                    <option key={f.id} value={f.id}>
-                      {f.original_filename} ({f.sha256_hash.slice(0, 8)}...)
-                    </option>
-                  ))}
-                </select>
+                <FilePickerField
+                  files={existingFiles}
+                  folders={fileFolders}
+                  selectedFileId={linkFileId}
+                  onChange={setLinkFileId}
+                  onOpenPicker={() => void refreshFilePickerData()}
+                  loading={loadingFilePicker}
+                  ariaLabel="既存ファイル選択"
+                />
                 <MarkdownEditor
                   label="説明（Markdown 対応）"
                   placeholder="この作業項目での説明（Markdown 形式で数行記述できます）"

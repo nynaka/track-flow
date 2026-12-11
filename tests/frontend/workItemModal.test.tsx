@@ -137,4 +137,96 @@ describe("WorkItemModal progress auto-completion", () => {
     expect(text).toContain("2026/06/03 12:45:00");
     expect(text.indexOf("newer_wi_spec.pdf")).toBeLessThan(text.indexOf("older_wi_spec.pdf"));
   });
+
+  it("opens folder-aware file picker dialog and links a selected file to the work item", async () => {
+    const folders = [
+      {
+        id: 1,
+        parent_id: null,
+        name: "設計書",
+        created_at: "2026-06-01T00:00:00Z",
+        updated_at: "2026-06-01T00:00:00Z",
+      },
+    ];
+    const storedFiles = [
+      {
+        id: 77,
+        folder_id: 1,
+        sha256_hash: "f".repeat(64),
+        original_filename: "api-spec.pdf",
+        description: "API 仕様書",
+        content_type: "application/pdf",
+        file_size: 4096,
+        reference_count: 1,
+        created_at: "2026-06-01T00:00:00Z",
+      },
+    ];
+    vi.spyOn(api, "listFiles").mockResolvedValue(storedFiles);
+    vi.spyOn(api, "listFileFolders").mockResolvedValue(folders);
+    const linkSpy = vi.spyOn(api, "linkExistingFile").mockResolvedValue({
+      id: 601,
+      work_item_id: 10,
+      file_id: 77,
+      display_filename: "api-spec.pdf",
+      description: "",
+      sha256_hash: "f".repeat(64),
+      content_type: "application/pdf",
+      file_size: 4096,
+      deduplicated: true,
+      created_at: "2026-06-04T00:00:00Z",
+      updated_at: "2026-06-04T00:00:00Z",
+    });
+    const onUpdated = vi.fn().mockResolvedValue(undefined);
+
+    await act(async () => {
+      root.render(
+        <WorkItemModal item={baseItem} onClose={vi.fn()} onUpdated={onUpdated} />,
+      );
+      await Promise.resolve();
+    });
+
+    const pickerTrigger = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="既存ファイル選択"]',
+    )!;
+    await act(async () => {
+      pickerTrigger.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    const dialog = container.querySelector('[role="dialog"]')!;
+    expect(dialog).not.toBeNull();
+    const listSection = dialog.querySelector('section[aria-label="ファイル一覧"]')!;
+
+    // Navigate into "設計書" folder
+    const folderBtn = Array.from(listSection.querySelectorAll("button")).find((b) =>
+      b.textContent?.includes("設計書"),
+    )!;
+    act(() => {
+      folderBtn.click();
+    });
+
+    // Double-click "api-spec.pdf"
+    const fileBtn = Array.from(listSection.querySelectorAll("button")).find((b) =>
+      b.textContent?.includes("api-spec.pdf"),
+    )!;
+    act(() => {
+      fileBtn.dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
+    });
+
+    expect(container.textContent).toContain("api-spec.pdf");
+    expect(container.textContent).toContain("設計書");
+
+    // Click "既存ファイルをリンク"
+    const linkBtn = Array.from(container.querySelectorAll("button")).find((b) =>
+      b.textContent?.includes("既存ファイルをリンク"),
+    )!;
+    await act(async () => {
+      linkBtn.click();
+      await Promise.resolve();
+    });
+
+    expect(linkSpy).toHaveBeenCalledWith(10, { file_id: 77, description: "" });
+    expect(onUpdated).toHaveBeenCalled();
+  });
 });

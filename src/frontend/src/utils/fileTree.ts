@@ -165,3 +165,55 @@ export function buildFileFolderSelectOptions(
   walk(tree.folders, 0);
   return options;
 }
+
+export function getFileFolderPathLabel(
+  folderId: number | null,
+  folders: readonly FileFolder[],
+  rootLabel = "ルート",
+): string {
+  if (folderId === null) return rootLabel;
+  const ancestors = getFileFolderAncestors(folderId, folders);
+  if (ancestors.length === 0) return rootLabel;
+  return ancestors.map((f) => f.name).join(" / ");
+}
+
+export function getFileDisplayPath(
+  file: Pick<StoredFile, "folder_id" | "original_filename">,
+  folders: readonly FileFolder[],
+): string {
+  const folderPath = getFileFolderPathLabel(file.folder_id, folders, "");
+  return folderPath ? `${folderPath} / ${file.original_filename}` : file.original_filename;
+}
+
+export function filterStoredFiles(
+  files: readonly StoredFile[],
+  folders: readonly FileFolder[],
+  query: string,
+  options?: { scopeFolderId?: number | null },
+): StoredFile[] {
+  const scopeFolderId = options?.scopeFolderId;
+  const allowedFolderIds =
+    scopeFolderId !== undefined && scopeFolderId !== null
+      ? collectFileFolderDescendantIds(scopeFolderId, folders)
+      : null;
+
+  const tokens = query
+    .trim()
+    .toLowerCase()
+    .split(/[\s\u3000]+/)
+    .filter(Boolean);
+
+  return files.filter((file) => {
+    if (allowedFolderIds !== null) {
+      if (file.folder_id === null || !allowedFolderIds.has(file.folder_id)) {
+        return false;
+      }
+    }
+    if (tokens.length === 0) return true;
+    const folderPath = getFileFolderPathLabel(file.folder_id, folders, "");
+    const haystack = [file.original_filename, file.description, file.sha256_hash, folderPath]
+      .join(" ")
+      .toLowerCase();
+    return tokens.every((token) => haystack.includes(token));
+  });
+}
