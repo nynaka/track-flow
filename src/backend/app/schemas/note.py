@@ -32,12 +32,14 @@ class NoteCreate(BaseModel):
     title: str = Field(min_length=1, max_length=255)
     content: str = ""
     folder_id: int | None = None
+    is_favorite: bool = False
 
 
 class NoteUpdate(BaseModel):
     title: str | None = Field(default=None, min_length=1, max_length=255)
     content: str | None = None
     folder_id: int | None = None
+    is_favorite: bool | None = None
 
 
 class NoteSummary(BaseModel):
@@ -46,6 +48,7 @@ class NoteSummary(BaseModel):
     id: int
     folder_id: int | None
     title: str
+    is_favorite: bool = False
     created_at: datetime
     updated_at: datetime
 
@@ -57,6 +60,7 @@ class NoteDetail(BaseModel):
     folder_id: int | None
     title: str
     content: str
+    is_favorite: bool = False
     ancestors: list[NoteFolderAncestor] = []
     version_count: int = 0
     created_at: datetime

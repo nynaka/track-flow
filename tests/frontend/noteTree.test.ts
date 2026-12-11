@@ -12,6 +12,7 @@ import {
   collectFolderDescendantIds,
   countFolderDescendants,
   filterNoteTree,
+  getFavoriteNotes,
 } from "../../src/frontend/src/utils/noteTree";
 
 const sampleFolders: NoteFolder[] = [
@@ -108,5 +109,19 @@ describe("noteTree utilities", () => {
     );
     // Clamps to minimum height on very short viewports
     expect(calculateNotesPaneHeight(400, 200)).toBe(MIN_NOTES_PANE_HEIGHT);
+  });
+
+  it("extracts favorite notes sorted ascending by title", () => {
+    const notesWithFavs: NoteSummary[] = [
+      { id: 1, folder_id: null, title: "Zebra Note", is_favorite: true, created_at: "", updated_at: "" },
+      { id: 2, folder_id: 1, title: "Normal Note", is_favorite: false, created_at: "", updated_at: "" },
+      { id: 3, folder_id: 2, title: "Alpha Note", is_favorite: true, created_at: "", updated_at: "" },
+      { id: 4, folder_id: 1, title: "Beta Note", is_favorite: true, created_at: "", updated_at: "" },
+    ];
+    expect(getFavoriteNotes(notesWithFavs).map((n) => n.title)).toEqual([
+      "Alpha Note",
+      "Beta Note",
+      "Zebra Note",
+    ]);
   });
 });

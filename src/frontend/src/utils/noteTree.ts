@@ -38,6 +38,12 @@ export function clampSidebarWidth(
   return Math.min(max, Math.max(min, Math.round(width)));
 }
 
+export function getFavoriteNotes(notes: readonly NoteSummary[]): NoteSummary[] {
+  return notes
+    .filter((n) => Boolean(n.is_favorite))
+    .sort((a, b) => a.title.localeCompare(b.title, "ja") || a.id - b.id);
+}
+
 export function buildNoteTree(
   folders: readonly NoteFolder[],
   notes: readonly NoteSummary[],

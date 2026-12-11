@@ -241,6 +241,7 @@ def create_note(db: Session, payload: NoteCreate) -> NoteDetail:
         title=payload.title.strip(),
         content=payload.content,
         folder_id=payload.folder_id,
+        is_favorite=payload.is_favorite,
     )
     db.add(note)
     db.commit()
@@ -281,6 +282,7 @@ def get_note_detail(db: Session, note_id: int) -> NoteDetail:
         folder_id=note.folder_id,
         title=note.title,
         content=note.content,
+        is_favorite=note.is_favorite,
         ancestors=_build_folder_ancestors(db, note.folder_id),
         version_count=version_count,
         created_at=note.created_at,
@@ -310,6 +312,9 @@ def update_note(db: Session, note_id: int, payload: NoteUpdate) -> NoteDetail:
                     details={"folder_id": next_folder_id},
                 )
         note.folder_id = next_folder_id
+
+    if "is_favorite" in updates and updates["is_favorite"] is not None:
+        note.is_favorite = updates["is_favorite"]
 
     next_title = (
         updates["title"].strip()

@@ -19,6 +19,7 @@ import {
   RotateCcw,
   Save,
   Search,
+  Star,
   Trash2,
   X,
 } from "lucide-react";
@@ -57,6 +58,7 @@ import {
   collectFolderDescendantIds,
   countFolderDescendants,
   filterNoteTree,
+  getFavoriteNotes,
 } from "../utils/noteTree";
 
 const SIDEBAR_WIDTH_STORAGE_KEY = "track_flow_notes_sidebar_width";
@@ -100,6 +102,7 @@ export function NotesPage() {
   const [error, setError] = useState<string | null>(null);
   const [keyword, setKeyword] = useState("");
   const [expanded, setExpanded] = useState<Set<number>>(new Set());
+  const [favoritesExpanded, setFavoritesExpanded] = useState(false);
 
   // Selected note & editor state
   const [selectedNoteId, setSelectedNoteId] = useState<number | null>(null);
@@ -109,6 +112,7 @@ export function NotesPage() {
   const [draftTitle, setDraftTitle] = useState("");
   const [draftContent, setDraftContent] = useState("");
   const [draftFolderId, setDraftFolderId] = useState<string>("");
+  const [draftIsFavorite, setDraftIsFavorite] = useState(false);
   const [saving, setSaving] = useState(false);
 
   // Folder modal (create or edit name & parent)
@@ -341,6 +345,8 @@ export function NotesPage() {
     () => buildNoteTree(filtered.folders, filtered.notes),
     [filtered.folders, filtered.notes],
   );
+  const favoriteNotes = useMemo(() => getFavoriteNotes(filtered.notes), [filtered.notes]);
+  const allFavoriteNotes = useMemo(() => getFavoriteNotes(notes), [notes]);
 
   // Flattened folder options with indented path labels for select inputs
   const folderOptions = useMemo(() => {
@@ -372,18 +378,48 @@ export function NotesPage() {
     });
   };
 
-  const hasFolders = folders.length > 0;
+  const hasFolders = folders.length > 0 || allFavoriteNotes.length > 0;
   const allFoldersExpanded = useMemo(
-    () => hasFolders && folders.every((f) => expanded.has(f.id)),
-    [hasFolders, folders, expanded],
+    () =>
+      hasFolders &&
+      folders.every((f) => expanded.has(f.id)) &&
+      (allFavoriteNotes.length === 0 || favoritesExpanded),
+    [hasFolders, folders, expanded, allFavoriteNotes.length, favoritesExpanded],
   );
 
   const handleToggleExpandAll = () => {
     if (!hasFolders) return;
     if (allFoldersExpanded) {
       setExpanded(new Set());
+      setFavoritesExpanded(false);
     } else {
       setExpanded(new Set(folders.map((f) => f.id)));
+      setFavoritesExpanded(true);
+    }
+  };
+
+  const handleToggleFavorite = async (
+    note: Pick<NoteSummary, "id" | "title" | "is_favorite">,
+  ) => {
+    const nextFav = !Boolean(note.is_favorite);
+    const prevNotes = notes;
+    const prevSelected = selectedNote;
+    setError(null);
+    setNotes((curr) =>
+      curr.map((n) => (n.id === note.id ? { ...n, is_favorite: nextFav } : n)),
+    );
+    if (selectedNote && selectedNote.id === note.id) {
+      setSelectedNote({ ...selectedNote, is_favorite: nextFav });
+    }
+    try {
+      const updated = await api.updateNote(note.id, { is_favorite: nextFav });
+      if (selectedNote && selectedNote.id === note.id) {
+        setSelectedNote(updated);
+      }
+    } catch (err) {
+      setNotes(prevNotes);
+      setSelectedNote(prevSelected);
+      setError(err instanceof ApiError ? err.message : "お気に入り設定の更新に失敗しました。");
     }
   };
 
@@ -392,6 +428,7 @@ export function NotesPage() {
     setDraftTitle("");
     setDraftContent("");
     setDraftFolderId(folderId !== null ? String(folderId) : "");
+    setDraftIsFavorite(false);
     setActiveHelpTab(null);
     setMode("create");
     if (folderId !== null) {
@@ -409,6 +446,7 @@ export function NotesPage() {
     setDraftTitle(selectedNote.title);
     setDraftContent(selectedNote.content);
     setDraftFolderId(selectedNote.folder_id !== null ? String(selectedNote.folder_id) : "");
+    setDraftIsFavorite(Boolean(selectedNote.is_favorite));
     setActiveHelpTab(null);
     setMode("edit");
   };
@@ -425,6 +463,7 @@ export function NotesPage() {
           title: draftTitle.trim(),
           content: draftContent,
           folder_id: folderId,
+          is_favorite: draftIsFavorite,
         });
         await loadTree();
         setSelectedNote(created);
@@ -435,6 +474,7 @@ export function NotesPage() {
           title: draftTitle.trim(),
           content: draftContent,
           folder_id: folderId,
+          is_favorite: draftIsFavorite,
         });
         await loadTree();
         setSelectedNote(updated);
@@ -854,6 +894,30 @@ export function NotesPage() {
           >
             <FileText className="h-4 w-4 shrink-0 text-slate-400" aria-hidden="true" />
             <span className="truncate">{note.title}</span>
+          </button>
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              void handleToggleFavorite(note);
+            }}
+            aria-label={
+              note.is_favorite
+                ? `${note.title} をお気に入りから解除`
+                : `${note.title} をお気に入りに追加`
+            }
+            aria-pressed={Boolean(note.is_favorite)}
+            title={note.is_favorite ? "お気に入りから解除" : "お気に入りに追加"}
+            className={`rounded p-1 transition-opacity ${
+              note.is_favorite
+                ? "text-amber-500 hover:bg-amber-50"
+                : "opacity-0 group-hover:opacity-100 focus:opacity-100 text-slate-400 hover:bg-amber-50 hover:text-amber-500"
+            }`}
+          >
+            <Star
+              className={`h-3.5 w-3.5 ${note.is_favorite ? "fill-amber-400" : ""}`}
+              aria-hidden="true"
+            />
           </button>
           <button
             type="button"
@@ -1443,6 +1507,89 @@ export function NotesPage() {
               </div>
             ) : (
               <ul className="space-y-0.5">
+                {/* Virtual Favorites Folder (top of tree, sibling of top-level folders) */}
+                <li
+                  data-favorites-folder="true"
+                  className="mb-1.5 border-b border-slate-200/80 pb-1.5"
+                >
+                  <div className="flex items-center justify-between gap-1 rounded-md py-1.5 pl-1 pr-2 text-sm text-slate-800 transition-colors hover:bg-slate-100">
+                    <button
+                      type="button"
+                      onClick={() => setFavoritesExpanded((prev) => !prev)}
+                      aria-expanded={favoritesExpanded || Boolean(keyword.trim())}
+                      className="flex min-w-0 flex-1 items-center gap-1 text-left font-medium focus-visible:outline-2 focus-visible:outline-blue-600"
+                    >
+                      <Star
+                        className="h-3.5 w-3.5 shrink-0 fill-amber-400 text-amber-500"
+                        aria-hidden="true"
+                      />
+                      {!favoritesExpanded && !keyword.trim() ? (
+                        <ChevronRight
+                          className="h-4 w-4 shrink-0 text-slate-400"
+                          aria-hidden="true"
+                        />
+                      ) : (
+                        <ChevronDown
+                          className="h-4 w-4 shrink-0 text-slate-400"
+                          aria-hidden="true"
+                        />
+                      )}
+                      <span className="truncate">お気に入り</span>
+                      <span className="ml-auto shrink-0 rounded-full bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800">
+                        {favoriteNotes.length}
+                      </span>
+                    </button>
+                  </div>
+                  {(favoritesExpanded || Boolean(keyword.trim())) && (
+                    <ul className="space-y-0.5" aria-label="お気に入りノート一覧">
+                      {favoriteNotes.length === 0 ? (
+                        <li className="py-1 pl-7 pr-2 text-xs text-slate-400">
+                          お気に入りのノートはありません
+                        </li>
+                      ) : (
+                        favoriteNotes.map((note) => {
+                          const isSelected = selectedNoteId === note.id && mode !== "create";
+                          return (
+                            <li key={`fav-note-${note.id}`} data-favorite-note-id={note.id}>
+                              <div
+                                style={{ paddingLeft: "24px" }}
+                                className={`group flex items-center justify-between gap-1 rounded-md py-1.5 pr-2 text-sm transition-colors ${
+                                  isSelected
+                                    ? "bg-blue-50 font-semibold text-blue-700"
+                                    : "text-slate-700 hover:bg-slate-100"
+                                }`}
+                              >
+                                <button
+                                  type="button"
+                                  onClick={() => void loadNote(note.id)}
+                                  className="flex min-w-0 flex-1 items-center gap-1.5 text-left focus-visible:outline-2 focus-visible:outline-blue-600"
+                                >
+                                  <FileText
+                                    className="h-4 w-4 shrink-0 text-amber-500"
+                                    aria-hidden="true"
+                                  />
+                                  <span className="truncate">{note.title}</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    void handleToggleFavorite(note);
+                                  }}
+                                  aria-label={`${note.title} をお気に入りから解除`}
+                                  title="お気に入りから解除"
+                                  className="opacity-0 group-hover:opacity-100 focus:opacity-100 rounded p-1 text-amber-500 hover:bg-amber-50"
+                                >
+                                  <Star className="h-3.5 w-3.5 fill-amber-400" aria-hidden="true" />
+                                </button>
+                              </div>
+                            </li>
+                          );
+                        })
+                      )}
+                    </ul>
+                  )}
+                </li>
                 {tree.folders.map((node) => renderFolderNode(node, 0))}
                 {tree.notes.map((note) => renderNoteRow(note, 0))}
               </ul>
@@ -1556,6 +1703,22 @@ export function NotesPage() {
                 </div>
               </div>
 
+              <label className="inline-flex w-fit cursor-pointer items-center gap-2 text-xs font-medium text-slate-700">
+                <input
+                  type="checkbox"
+                  checked={draftIsFavorite}
+                  onChange={(e) => setDraftIsFavorite(e.target.checked)}
+                  className="rounded border-slate-300 text-amber-500 focus:ring-amber-500"
+                />
+                <Star
+                  className={`h-3.5 w-3.5 ${
+                    draftIsFavorite ? "fill-amber-400 text-amber-500" : "text-slate-400"
+                  }`}
+                  aria-hidden="true"
+                />
+                <span>お気に入りに追加</span>
+              </label>
+
               <div className="flex flex-1 flex-col gap-4 lg:flex-row lg:items-start">
                 <div className="min-w-0 flex-1">
                   <MarkdownEditor
@@ -1635,6 +1798,24 @@ export function NotesPage() {
                     {selectedNote.title}
                   </h2>
                   <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      aria-pressed={Boolean(selectedNote.is_favorite)}
+                      onClick={() => void handleToggleFavorite(selectedNote)}
+                      className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors ${
+                        selectedNote.is_favorite
+                          ? "border-amber-300 bg-amber-50 text-amber-800 hover:bg-amber-100"
+                          : "border-slate-300 bg-white text-slate-700 hover:bg-slate-50"
+                      }`}
+                    >
+                      <Star
+                        className={`h-3.5 w-3.5 ${
+                          selectedNote.is_favorite ? "fill-amber-400 text-amber-500" : "text-slate-400"
+                        }`}
+                        aria-hidden="true"
+                      />
+                      {selectedNote.is_favorite ? "お気に入り済み" : "お気に入り"}
+                    </button>
                     <button
                       type="button"
                       aria-pressed={showToc}

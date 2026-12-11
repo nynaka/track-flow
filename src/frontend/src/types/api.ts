@@ -205,6 +205,7 @@ export interface NoteSummary {
   id: number;
   folder_id: number | null;
   title: string;
+  is_favorite?: boolean;
   created_at: string;
   updated_at: string;
 }
@@ -214,6 +215,7 @@ export interface NoteDetail {
   folder_id: number | null;
   title: string;
   content: string;
+  is_favorite?: boolean;
   ancestors: NoteFolderAncestor[];
   version_count?: number;
   created_at: string;

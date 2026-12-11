@@ -292,4 +292,66 @@ describe("NotesPage drag-and-drop nesting and folder parent editing", () => {
     const paneHeightVar = paneContainer!.style.getPropertyValue("--notes-pane-h");
     expect(paneHeightVar).toMatch(/^\d+px$/);
   });
+
+  it("shows virtual Favorites folder at top of tree sorted ascending by title and toggles favorite", async () => {
+    const favNotes: NoteSummary[] = [
+      { id: 10, folder_id: null, title: "Zebra Memo", is_favorite: true, created_at: "2026-12-01T00:00:00Z", updated_at: "2026-12-01T00:00:00Z" },
+      { id: 11, folder_id: 2, title: "Alpha Doc", is_favorite: true, created_at: "2026-12-01T00:00:00Z", updated_at: "2026-12-01T00:00:00Z" },
+      { id: 12, folder_id: null, title: "Beta Plain", is_favorite: false, created_at: "2026-12-01T00:00:00Z", updated_at: "2026-12-01T00:00:00Z" },
+    ];
+    await renderNotesPage(initialFolders, favNotes);
+
+    // Favorites folder is the very first <li> in the tree (sibling of top-level folders)
+    const aside = container.querySelector<HTMLElement>('aside[aria-label="ノートフォルダツリー"]')!;
+    const rootTreeList = aside.querySelector("ul")!;
+    const firstItem = rootTreeList.firstElementChild as HTMLElement;
+    expect(firstItem.getAttribute("data-favorites-folder")).toBe("true");
+
+    // Collapsed by default -> favorite note links not rendered yet
+    expect(firstItem.querySelector('[data-favorite-note-id]')).toBeNull();
+
+    // Open Favorites folder -> shows Alpha Doc then Zebra Memo (ascending by title)
+    const favHeaderBtn = firstItem.querySelector<HTMLButtonElement>("button")!;
+    await act(async () => {
+      favHeaderBtn.click();
+    });
+    const favItems = Array.from(
+      firstItem.querySelectorAll<HTMLElement>("[data-favorite-note-id]"),
+    );
+    expect(favItems.map((el) => el.getAttribute("data-favorite-note-id"))).toEqual(["11", "10"]);
+
+    // Clicking a note link inside Favorites loads that note
+    const getNoteSpy = vi
+      .spyOn(api, "getNote")
+      .mockResolvedValue({ ...makeNoteDetail(favNotes[1], [{ id: 2, name: "Engineering" }]), is_favorite: true });
+    const alphaLink = favItems[0].querySelector<HTMLButtonElement>("button")!;
+    await act(async () => {
+      alphaLink.click();
+      await Promise.resolve();
+    });
+    expect(getNoteSpy).toHaveBeenCalledWith(11);
+
+    // Toggle Beta Plain to favorite via tree row star button
+    const updateNoteSpy = vi
+      .spyOn(api, "updateNote")
+      .mockResolvedValue({ ...makeNoteDetail(favNotes[2], []), is_favorite: true });
+    const betaStarBtn = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Beta Plain をお気に入りに追加"]',
+    )!;
+    await act(async () => {
+      betaStarBtn.click();
+      await Promise.resolve();
+    });
+    expect(updateNoteSpy).toHaveBeenCalledWith(12, { is_favorite: true });
+
+    // Now Favorites contains Alpha Doc (11), Beta Plain (12), Zebra Memo (10) in ascending title order
+    const updatedFavItems = Array.from(
+      firstItem.querySelectorAll<HTMLElement>("[data-favorite-note-id]"),
+    );
+    expect(updatedFavItems.map((el) => el.getAttribute("data-favorite-note-id"))).toEqual([
+      "11",
+      "12",
+      "10",
+    ]);
+  });
 });

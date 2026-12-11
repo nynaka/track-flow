@@ -135,6 +135,7 @@ class ExportNoteRecord(BaseModel):
     folder_id: int | None = None
     title: str = Field(min_length=1, max_length=255)
     content: str = ""
+    is_favorite: bool = False
     deleted_at: datetime | None = None
     created_at: datetime | None = None
     updated_at: datetime | None = None

@@ -392,7 +392,7 @@ def test_search_and_transfer_v2_and_v19_compat(client: TestClient) -> None:
     exported = client.get("/api/v1/export?format=json")
     assert exported.status_code == 200
     payload = exported.json()
-    assert payload["manifest"]["format_version"] == "2.4"
+    assert payload["manifest"]["format_version"] == "2.5"
     assert payload["manifest"]["counts"]["retrospectives"] == 1
     assert payload["manifest"]["counts"]["retrospective_actions"] == 1
     assert payload["manifest"]["counts"]["retrospective_comment_checks"] == 1

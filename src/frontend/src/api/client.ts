@@ -510,6 +510,7 @@ export const api = {
     title: string;
     content?: string;
     folder_id?: number | null;
+    is_favorite?: boolean;
   }): Promise<NoteDetail> {
     return request<NoteDetail>("/notes", {
       method: "POST",
@@ -522,7 +523,7 @@ export const api = {
   },
   updateNote(
     noteId: number,
-    payload: { title?: string; content?: string; folder_id?: number | null },
+    payload: { title?: string; content?: string; folder_id?: number | null; is_favorite?: boolean },
   ): Promise<NoteDetail> {
     return request<NoteDetail>(`/notes/${noteId}`, {
       method: "PATCH",

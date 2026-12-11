@@ -137,3 +137,35 @@ def test_note_edit_delete_and_markdown_download(client: TestClient) -> None:
     r_del = client.delete(f"/api/v1/notes/{note['id']}")
     assert r_del.status_code == 204
     assert client.get(f"/api/v1/notes/{note['id']}").status_code == 404
+
+
+def test_note_favorite_create_toggle_and_no_extra_version(client: TestClient) -> None:
+    r_default = client.post("/api/v1/notes", json={"title": "Normal Note", "content": "body"})
+    assert r_default.status_code == 201
+    normal = r_default.json()
+    assert normal["is_favorite"] is False
+
+    r_fav = client.post(
+        "/api/v1/notes",
+        json={"title": "Favorite Note", "content": "star", "is_favorite": True},
+    )
+    assert r_fav.status_code == 201
+    fav = r_fav.json()
+    assert fav["is_favorite"] is True
+
+    # Toggle normal note to favorite -> should NOT create a version snapshot
+    r_toggle_on = client.patch(f"/api/v1/notes/{normal['id']}", json={"is_favorite": True})
+    assert r_toggle_on.status_code == 200
+    assert r_toggle_on.json()["is_favorite"] is True
+    assert r_toggle_on.json()["version_count"] == 0
+
+    # Tree returns is_favorite on summaries
+    tree = client.get("/api/v1/notes/tree").json()
+    by_id = {n["id"]: n["is_favorite"] for n in tree["notes"]}
+    assert by_id[normal["id"]] is True
+    assert by_id[fav["id"]] is True
+
+    # Toggle off
+    r_toggle_off = client.patch(f"/api/v1/notes/{fav['id']}", json={"is_favorite": False})
+    assert r_toggle_off.status_code == 200
+    assert r_toggle_off.json()["is_favorite"] is False

@@ -59,7 +59,7 @@ from app.schemas.transfer import (
 )
 from app.services.file_service import compute_relative_storage_path, sanitize_filename
 
-SUPPORTED_FORMAT_VERSION = "2.4"
+SUPPORTED_FORMAT_VERSION = "2.5"
 ACCEPTED_FORMAT_VERSIONS = {
     "1.0",
     "1.1",
@@ -76,6 +76,7 @@ ACCEPTED_FORMAT_VERSIONS = {
     "2.2",
     "2.3",
     "2.4",
+    "2.5",
 }
 
 
@@ -224,6 +225,7 @@ def build_export_bundle(db: Session, includes_files: bool) -> ExportBundle:
                 folder_id=n.folder_id,
                 title=n.title,
                 content=n.content,
+                is_favorite=n.is_favorite,
                 deleted_at=n.deleted_at,
                 created_at=n.created_at,
                 updated_at=n.updated_at,
@@ -917,6 +919,7 @@ def execute_import_bytes(
                 folder_id=nf_id_map[n.folder_id] if n.folder_id is not None else None,
                 title=n.title,
                 content=n.content,
+                is_favorite=n.is_favorite,
                 deleted_at=n.deleted_at,
                 created_at=n.created_at or now,
                 updated_at=n.updated_at or now,
