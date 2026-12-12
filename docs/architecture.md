@@ -785,8 +785,8 @@ FastAPI の例外ハンドラで一貫した JSON 形式を返す：
   - `/api/v1/ledgers/retrospectives/{retrospective_id}/actions`・`/api/v1/ledgers/retrospective-actions/{action_id}`・`/flags`（Action CRUD・フラグ手動更新）
   - `/api/v1/ledgers/action-candidates?target=lesson|risk|checklist|knowledge&include_completed=false`（各台帳・ノート向け登録項目候補一覧）
   - `/api/v1/ledgers/lessons`・`/risks`・`/checklists`（各台帳 CRUD、`source_action_id` 指定時に元 Action の登録済みフラグを自動設定）
-- **フロントエンド（`components/CommentTagSelector.tsx`, `components/RetrospectiveKanbanTab.tsx`, `components/ActionCandidatesPanel.tsx`, `pages/LedgersPage.tsx`, `pages/NotesPage.tsx`, `pages/TaskDetailPage.tsx`, `components/WorkItemModal.tsx`）**:
-  - タスク詳細・作業項目モーダルのコメント作成／編集に複数タグ選択 UI とバッジ表示を提供。
+- **フロントエンド（`components/CommentEditorDialog.tsx`, `components/CommentTagSelector.tsx`, `components/RetrospectiveKanbanTab.tsx`, `components/ActionCandidatesPanel.tsx`, `pages/LedgersPage.tsx`, `pages/NotesPage.tsx`, `pages/TaskDetailPage.tsx`, `components/WorkItemModal.tsx`）**:
+  - タスク詳細・作業項目詳細（モーダル／別ウィンドウ）のコメントセクションは閲覧一覧を基本とし、新規作成・編集は共通ダイアログ `CommentEditorDialog`（複数タグ選択・`MarkdownEditor` の編集／プレビュー／分割切替・誤閉じ防止のため「×」／キャンセルボタンのみで閉じる）で実施。
   - `/ledgers?tab=retrospectives|lessons|risks|checklists` で 4 タブ構成を提供。振り返りタブは横幅確保と編集性向上のため、ボード内を 3 タブ（「KPT（Keep / Problem / Try の 3 カラム）」「Knowledge」「Action」）で切り替える構成とし、各タブに未処理／総件数バッジを表示する。各カードに処理済みチェックボックスを備え、デフォルトで未処理項目を表示しつつ種別（カラム）ごとに未処理／処理済みを独立して切り替えられる（自タスク・子タスク処理済みコメントも背景色とバッジで識別可能）。また Keep / Problem / Try / Knowledge の各カードから分類（複数可）を選んで「そのままコピー」または「編集してコピー」（自動で Action タブへ切替）で Action へ直接転記できる。
   - 教訓・リスク管理・チェックリスト各タブ上部に `ActionCandidatesPanel` を配置し、候補からの登録および通常の新規登録の両方を提供。
   - ノート画面（`/notes`）上部に未反映の Knowledge Action 候補一覧を表示し、手動でノートへ反映後に「反映済みにする」ボタンで非表示化する。

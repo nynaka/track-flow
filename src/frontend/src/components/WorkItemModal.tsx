@@ -6,17 +6,19 @@ import {
   Keyboard,
   Link2,
   Paperclip,
+  Plus,
   Trash2,
   Upload,
   X,
 } from "lucide-react";
 import { useEffect, useState } from "react";
 import { api, ApiError } from "../api/client";
-import type { CommentTag, FileFolder, Priority, StoredFile, WorkItemDetail } from "../types/api";
+import type { FileFolder, Priority, StoredFile, WorkItemComment, WorkItemDetail } from "../types/api";
 import { formatJstDateTime, parseUtcTimestamp } from "../utils/datetime";
 import { PRIORITIES, getPriorityLabel } from "../utils/priority";
 import { openWorkItemPopout } from "../utils/workItemPopout";
-import { CommentTagBadges, CommentTagSelector } from "./CommentTagSelector";
+import { CommentEditorDialog } from "./CommentEditorDialog";
+import { CommentTagBadges } from "./CommentTagSelector";
 import { FilePickerField } from "./FilePickerModal";
 import { MarkdownEditor } from "./MarkdownEditor";
 import { MarkdownHelpPanel, type MarkdownHelpTab } from "./MarkdownHelpPanel";
@@ -60,12 +62,10 @@ export function WorkItemModal({
   const [editingAttId, setEditingAttId] = useState<number | null>(null);
   const [editingAttDesc, setEditingAttDesc] = useState("");
 
-  // Comments
-  const [newComment, setNewComment] = useState("");
-  const [newCommentTags, setNewCommentTags] = useState<CommentTag[]>([]);
-  const [editingCommentId, setEditingCommentId] = useState<number | null>(null);
-  const [editingCommentBody, setEditingCommentBody] = useState("");
-  const [editingCommentTags, setEditingCommentTags] = useState<CommentTag[]>([]);
+  // Comments dialog
+  const [commentDialog, setCommentDialog] = useState<
+    { mode: "create" } | { mode: "edit"; comment: WorkItemComment } | null
+  >(null);
 
   useEffect(() => {
     setTitle(item.title);
@@ -159,19 +159,6 @@ export function WorkItemModal({
       await onUpdated();
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "リンクに失敗しました。");
-    }
-  };
-
-  const handleAddComment = async () => {
-    if (!newComment.trim()) return;
-    setError(null);
-    try {
-      await api.createWorkItemComment(item.id, newComment, newCommentTags);
-      setNewComment("");
-      setNewCommentTags([]);
-      await onUpdated();
-    } catch (err) {
-      setError(err instanceof ApiError ? err.message : "コメント投稿に失敗しました。");
     }
   };
 
@@ -550,53 +537,32 @@ export function WorkItemModal({
 
           {/* Comments Section */}
           <section className="border-t border-slate-200 pt-5 space-y-3">
-            <h3 className="text-sm font-bold text-slate-900">
-              作業項目コメント ({item.comments.length})
-            </h3>
-            <div className="space-y-2">
-              {[...item.comments]
-                .sort(
-                  (a, b) =>
-                    parseUtcTimestamp(b.created_at).getTime() -
-                      parseUtcTimestamp(a.created_at).getTime() || b.id - a.id,
-                )
-                .map((c) => (
-                <div key={c.id} className="rounded-xl border border-slate-200 p-3">
-                  {editingCommentId === c.id ? (
-                    <div className="space-y-2">
-                      <CommentTagSelector
-                        selected={editingCommentTags}
-                        onChange={setEditingCommentTags}
-                        compact
-                      />
-                      <MarkdownEditor value={editingCommentBody} onChange={setEditingCommentBody} rows={3} />
-                      <div className="flex justify-end gap-2">
-                        <button
-                          type="button"
-                          onClick={() => setEditingCommentId(null)}
-                          className="rounded-lg border border-slate-300 px-3 py-1 text-xs"
-                        >
-                          キャンセル
-                        </button>
-                        <button
-                          type="button"
-                          onClick={async () => {
-                            await api.updateWorkItemComment(
-                              c.id,
-                              editingCommentBody,
-                              editingCommentTags,
-                            );
-                            setEditingCommentId(null);
-                            await onUpdated();
-                          }}
-                          className="rounded-lg bg-blue-600 px-3 py-1 text-xs text-white"
-                        >
-                          更新
-                        </button>
-                      </div>
-                    </div>
-                  ) : (
-                    <>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="text-sm font-bold text-slate-900">
+                作業項目コメント ({item.comments.length})
+              </h3>
+              <button
+                type="button"
+                onClick={() => setCommentDialog({ mode: "create" })}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-slate-800 px-3 py-1.5 text-xs font-medium text-white hover:bg-slate-900 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600"
+              >
+                <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                コメントを追加
+              </button>
+            </div>
+
+            {item.comments.length === 0 ? (
+              <p className="text-xs text-slate-400">コメントはまだありません。</p>
+            ) : (
+              <div className="space-y-2">
+                {[...item.comments]
+                  .sort(
+                    (a, b) =>
+                      parseUtcTimestamp(b.created_at).getTime() -
+                        parseUtcTimestamp(a.created_at).getTime() || b.id - a.id,
+                  )
+                  .map((c) => (
+                    <div key={c.id} className="rounded-xl border border-slate-200 p-3">
                       {c.tags && c.tags.length > 0 && (
                         <div className="mb-2">
                           <CommentTagBadges tags={c.tags} />
@@ -608,11 +574,7 @@ export function WorkItemModal({
                         <div className="flex gap-2">
                           <button
                             type="button"
-                            onClick={() => {
-                              setEditingCommentId(c.id);
-                              setEditingCommentBody(c.body);
-                              setEditingCommentTags(c.tags ?? []);
-                            }}
+                            onClick={() => setCommentDialog({ mode: "edit", comment: c })}
                             className="text-slate-600 hover:text-blue-600"
                           >
                             編集
@@ -629,100 +591,101 @@ export function WorkItemModal({
                           </button>
                         </div>
                       </div>
-                    </>
-                  )}
-                </div>
-              ))}
-            </div>
-
-            <div className="space-y-2 pt-2">
-              <CommentTagSelector
-                selected={newCommentTags}
-                onChange={setNewCommentTags}
-                compact
-              />
-              <MarkdownEditor
-                label="新規コメント"
-                value={newComment}
-                onChange={setNewComment}
-                rows={3}
-              />
-              <div className="flex justify-end">
-                <button
-                  type="button"
-                  disabled={!newComment.trim()}
-                  onClick={handleAddComment}
-                  className="rounded-lg bg-slate-800 px-4 py-1.5 text-xs font-medium text-white hover:bg-slate-900 disabled:opacity-40"
-                >
-                  コメント投稿
-                </button>
+                    </div>
+                  ))}
               </div>
-            </div>
+            )}
           </section>
       </div>
     </div>
   );
 
+  const commentDialogElement = commentDialog && (
+    <CommentEditorDialog
+      key={commentDialog.mode === "edit" ? `edit-${commentDialog.comment.id}` : "create"}
+      title={commentDialog.mode === "edit" ? "コメントを編集" : "コメントを追加"}
+      subtitle={`作業項目: ${item.title}`}
+      initialBody={commentDialog.mode === "edit" ? commentDialog.comment.body : ""}
+      initialTags={commentDialog.mode === "edit" ? (commentDialog.comment.tags ?? []) : []}
+      submitLabel={commentDialog.mode === "edit" ? "更新" : "コメント投稿"}
+      onSubmit={async (body, tags) => {
+        if (commentDialog.mode === "edit") {
+          await api.updateWorkItemComment(commentDialog.comment.id, body, tags);
+        } else {
+          await api.createWorkItemComment(item.id, body, tags);
+        }
+        await onUpdated();
+      }}
+      onClose={() => setCommentDialog(null)}
+    />
+  );
+
   if (isPage) {
     return (
-      <div className="flex min-h-screen flex-col bg-slate-50 text-slate-900">
-        <header className="sticky top-0 z-30 border-b border-slate-200 bg-white/95 backdrop-blur">
-          <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-2.5 sm:px-6">
-            <div className="flex min-w-0 items-center gap-3">
-              <span className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-blue-600 text-xs font-extrabold text-white">
-                TF
-              </span>
-              <div className="min-w-0">
-                <p className="text-[11px] font-medium text-slate-500">作業項目詳細</p>
-                <h1 className="truncate text-base font-bold text-slate-900">{item.title}</h1>
+      <>
+        <div className="flex min-h-screen flex-col bg-slate-50 text-slate-900">
+          <header className="sticky top-0 z-30 border-b border-slate-200 bg-white/95 backdrop-blur">
+            <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-2.5 sm:px-6">
+              <div className="flex min-w-0 items-center gap-3">
+                <span className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-blue-600 text-xs font-extrabold text-white">
+                  TF
+                </span>
+                <div className="min-w-0">
+                  <p className="text-[11px] font-medium text-slate-500">作業項目詳細</p>
+                  <h1 className="truncate text-base font-bold text-slate-900">{item.title}</h1>
+                </div>
               </div>
+              <a
+                href={`/tasks/${item.task_id}`}
+                className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+              >
+                <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
+                タスク詳細
+              </a>
             </div>
-            <a
-              href={`/tasks/${item.task_id}`}
-              className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
-            >
-              <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
-              タスク詳細
-            </a>
-          </div>
-        </header>
-        {innerContent}
-      </div>
+          </header>
+          {innerContent}
+        </div>
+        {commentDialogElement}
+      </>
     );
   }
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4"
-      role="dialog"
-      aria-modal="true"
-      aria-label="作業項目詳細"
-    >
-      <div className="flex max-h-[90vh] w-full max-w-4xl flex-col rounded-2xl bg-white shadow-xl overflow-hidden">
-        <div className="flex items-center justify-between gap-2 border-b border-slate-200 px-6 py-4">
-          <h2 className="text-lg font-bold text-slate-900">作業項目詳細</h2>
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={handleOpenPopout}
-              title="別ウィンドウで大きく表示・編集する"
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
-            >
-              <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
-              別ウィンドウ
-            </button>
-            <button
-              type="button"
-              onClick={onClose}
-              aria-label="閉じる"
-              className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
-            >
-              <X className="h-5 w-5" />
-            </button>
+    <>
+      <div
+        className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4"
+        role="dialog"
+        aria-modal="true"
+        aria-label="作業項目詳細"
+      >
+        <div className="flex max-h-[90vh] w-full max-w-4xl flex-col rounded-2xl bg-white shadow-xl overflow-hidden">
+          <div className="flex items-center justify-between gap-2 border-b border-slate-200 px-6 py-4">
+            <h2 className="text-lg font-bold text-slate-900">作業項目詳細</h2>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={handleOpenPopout}
+                title="別ウィンドウで大きく表示・編集する"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+              >
+                <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
+                別ウィンドウ
+              </button>
+              <button
+                type="button"
+                onClick={onClose}
+                aria-label="閉じる"
+                className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
           </div>
+          {innerContent}
         </div>
-        {innerContent}
       </div>
-    </div>
+      {commentDialogElement}
+    </>
   );
 }

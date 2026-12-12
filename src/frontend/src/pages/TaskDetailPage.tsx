@@ -13,7 +13,8 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { api, ApiError } from "../api/client";
 import { ArchiveStateSelect } from "../components/ArchiveStateBadge";
-import { CommentTagBadges, CommentTagSelector } from "../components/CommentTagSelector";
+import { CommentEditorDialog } from "../components/CommentEditorDialog";
+import { CommentTagBadges } from "../components/CommentTagSelector";
 import { FilePickerField } from "../components/FilePickerModal";
 import { MarkdownEditor } from "../components/MarkdownEditor";
 import { MarkdownView } from "../components/MarkdownView";
@@ -23,11 +24,11 @@ import { WbsGantt, type WbsRowItem } from "../components/WbsGantt";
 import { WorkItemModal } from "../components/WorkItemModal";
 import type {
   ArchiveState,
-  CommentTag,
   FileFolder,
   Priority,
   Retrospective,
   StoredFile,
+  TaskComment,
   TaskDetail,
   TaskStatus,
   TaskSummary,
@@ -81,12 +82,10 @@ export function TaskDetailPage() {
   // Selected work item modal
   const [selectedItemId, setSelectedItemId] = useState<number | null>(null);
 
-  // Task comments
-  const [newComment, setNewComment] = useState("");
-  const [newCommentTags, setNewCommentTags] = useState<CommentTag[]>([]);
-  const [editingCommentId, setEditingCommentId] = useState<number | null>(null);
-  const [editingCommentBody, setEditingCommentBody] = useState("");
-  const [editingCommentTags, setEditingCommentTags] = useState<CommentTag[]>([]);
+  // Task comments dialog
+  const [commentDialog, setCommentDialog] = useState<
+    { mode: "create" } | { mode: "edit"; comment: TaskComment } | null
+  >(null);
 
   // Task attachments
   const [notice, setNotice] = useState<string | null>(null);
@@ -132,6 +131,7 @@ export function TaskDetailPage() {
   useEffect(() => {
     setShowAddChildTask(false);
     setShowAddItem(false);
+    setCommentDialog(null);
     setNotice(null);
     setNoticeLink(null);
     void loadData();
@@ -975,50 +975,32 @@ export function TaskDetailPage() {
 
       {/* Task Comments Section */}
       <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs space-y-4">
-        <h2 className="text-base font-bold text-slate-900">
-          タスクコメント ({task.comments.length})
-        </h2>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2 className="text-base font-bold text-slate-900">
+            タスクコメント ({task.comments.length})
+          </h2>
+          <button
+            type="button"
+            onClick={() => setCommentDialog({ mode: "create" })}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-slate-800 px-3 py-1.5 text-xs font-medium text-white hover:bg-slate-900 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600"
+          >
+            <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+            コメントを追加
+          </button>
+        </div>
 
-        <div className="space-y-3">
-          {[...task.comments]
-            .sort(
-              (a, b) =>
-                parseUtcTimestamp(b.created_at).getTime() -
-                  parseUtcTimestamp(a.created_at).getTime() || b.id - a.id,
-            )
-            .map((c) => (
-            <div key={c.id} className="rounded-xl border border-slate-200 p-4">
-              {editingCommentId === c.id ? (
-                <div className="space-y-2">
-                  <CommentTagSelector
-                    selected={editingCommentTags}
-                    onChange={setEditingCommentTags}
-                    compact
-                  />
-                  <MarkdownEditor value={editingCommentBody} onChange={setEditingCommentBody} rows={4} />
-                  <div className="flex justify-end gap-2">
-                    <button
-                      type="button"
-                      onClick={() => setEditingCommentId(null)}
-                      className="rounded-lg border border-slate-300 px-3 py-1 text-xs"
-                    >
-                      キャンセル
-                    </button>
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        await api.updateTaskComment(c.id, editingCommentBody, editingCommentTags);
-                        setEditingCommentId(null);
-                        await loadData();
-                      }}
-                      className="rounded-lg bg-blue-600 px-3 py-1 text-xs text-white"
-                    >
-                      更新
-                    </button>
-                  </div>
-                </div>
-              ) : (
-                <>
+        {task.comments.length === 0 ? (
+          <p className="text-xs text-slate-400">コメントはまだありません。</p>
+        ) : (
+          <div className="space-y-3">
+            {[...task.comments]
+              .sort(
+                (a, b) =>
+                  parseUtcTimestamp(b.created_at).getTime() -
+                    parseUtcTimestamp(a.created_at).getTime() || b.id - a.id,
+              )
+              .map((c) => (
+                <div key={c.id} className="rounded-xl border border-slate-200 p-4">
                   {c.tags && c.tags.length > 0 && (
                     <div className="mb-2">
                       <CommentTagBadges tags={c.tags} />
@@ -1030,11 +1012,7 @@ export function TaskDetailPage() {
                     <div className="flex gap-3">
                       <button
                         type="button"
-                        onClick={() => {
-                          setEditingCommentId(c.id);
-                          setEditingCommentBody(c.body);
-                          setEditingCommentTags(c.tags ?? []);
-                        }}
+                        onClick={() => setCommentDialog({ mode: "edit", comment: c })}
                         className="text-slate-600 hover:text-blue-600"
                       >
                         編集
@@ -1051,36 +1029,10 @@ export function TaskDetailPage() {
                       </button>
                     </div>
                   </div>
-                </>
-              )}
-            </div>
-          ))}
-        </div>
-
-        <div className="space-y-2 border-t border-slate-100 pt-4">
-          <CommentTagSelector selected={newCommentTags} onChange={setNewCommentTags} />
-          <MarkdownEditor
-            label="コメントを追加"
-            value={newComment}
-            onChange={setNewComment}
-            rows={4}
-          />
-          <div className="flex justify-end">
-            <button
-              type="button"
-              disabled={!newComment.trim()}
-              onClick={async () => {
-                await api.createTaskComment(numericId, newComment, newCommentTags);
-                setNewComment("");
-                setNewCommentTags([]);
-                await loadData();
-              }}
-              className="rounded-lg bg-slate-800 px-4 py-2 text-sm font-medium text-white hover:bg-slate-900 disabled:opacity-40"
-            >
-              コメント投稿
-            </button>
+                </div>
+              ))}
           </div>
-        </div>
+        )}
       </section>
 
       {/* Task KPTA Retrospective Section (1 per task) */}
@@ -1222,6 +1174,26 @@ export function TaskDetailPage() {
             </div>
           </form>
         </div>
+      )}
+
+      {commentDialog && (
+        <CommentEditorDialog
+          key={commentDialog.mode === "edit" ? `edit-${commentDialog.comment.id}` : "create"}
+          title={commentDialog.mode === "edit" ? "コメントを編集" : "コメントを追加"}
+          subtitle={`タスク: #${task.id} ${task.title}`}
+          initialBody={commentDialog.mode === "edit" ? commentDialog.comment.body : ""}
+          initialTags={commentDialog.mode === "edit" ? (commentDialog.comment.tags ?? []) : []}
+          submitLabel={commentDialog.mode === "edit" ? "更新" : "コメント投稿"}
+          onSubmit={async (body, tags) => {
+            if (commentDialog.mode === "edit") {
+              await api.updateTaskComment(commentDialog.comment.id, body, tags);
+            } else {
+              await api.createTaskComment(numericId, body, tags);
+            }
+            await loadData();
+          }}
+          onClose={() => setCommentDialog(null)}
+        />
       )}
 
       {selectedWorkItem && (
