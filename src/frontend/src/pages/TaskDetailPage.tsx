@@ -698,19 +698,19 @@ export function TaskDetailPage() {
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
-              onClick={openAddChildTaskModal}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-blue-200 bg-white px-3 py-1.5 text-xs font-medium text-blue-700 hover:bg-blue-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600"
-            >
-              <Plus className="h-4 w-4" aria-hidden="true" />
-              子タスクを追加
-            </button>
-            <button
-              type="button"
               onClick={() => setShowAddItem((v) => !v)}
               className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-blue-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600"
             >
               <Plus className="h-4 w-4" aria-hidden="true" />
               作業項目を追加
+            </button>
+            <button
+              type="button"
+              onClick={openAddChildTaskModal}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-blue-200 bg-white px-3 py-1.5 text-xs font-medium text-blue-700 hover:bg-blue-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600"
+            >
+              <Plus className="h-4 w-4" aria-hidden="true" />
+              子タスクを追加
             </button>
           </div>
         </div>

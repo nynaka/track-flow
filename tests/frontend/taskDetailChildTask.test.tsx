@@ -137,15 +137,20 @@ describe("TaskDetailPage child task creation", () => {
     expect(existingChildRow).toBeDefined();
     expect(existingChildRow?.textContent).toContain("進行中");
 
-    // Both "子タスクを追加" and "作業項目を追加" buttons exist
-    const addChildBtn = Array.from(container.querySelectorAll("button")).find(
-      (btn) => btn.textContent?.trim() === "子タスクを追加",
-    );
+    // Both "作業項目を追加" (left) and "子タスクを追加" (right) buttons exist in order
     const addWorkItemBtn = Array.from(container.querySelectorAll("button")).find(
       (btn) => btn.textContent?.trim() === "作業項目を追加",
     );
-    expect(addChildBtn).toBeDefined();
+    const addChildBtn = Array.from(container.querySelectorAll("button")).find(
+      (btn) => btn.textContent?.trim() === "子タスクを追加",
+    );
     expect(addWorkItemBtn).toBeDefined();
+    expect(addChildBtn).toBeDefined();
+    expect(
+      Array.from(addWorkItemBtn!.parentElement!.querySelectorAll("button")).map((btn) =>
+        btn.textContent?.trim(),
+      ),
+    ).toEqual(["作業項目を追加", "子タスクを追加"]);
 
     // Open child task creation modal
     await act(async () => {
