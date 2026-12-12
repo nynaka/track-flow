@@ -405,6 +405,7 @@ describe("FilesPage folder hierarchy, drag-and-drop, and trash drop", () => {
       th.textContent?.trim(),
     );
     expect(headers).toEqual([
+      "",
       "ファイル名",
       "アップロード日時",
       "操作",

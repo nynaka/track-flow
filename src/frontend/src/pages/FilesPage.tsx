@@ -7,6 +7,7 @@ import {
   ExternalLink,
   FileText,
   Folder,
+  FolderInput,
   FolderOpen,
   FolderPlus,
   GripVertical,
@@ -126,6 +127,7 @@ export function FilesPage() {
 
   // Force delete modals
   const [forceTarget, setForceTarget] = useState<StoredFile | null>(null);
+  const [forceBulkFilesTarget, setForceBulkFilesTarget] = useState<StoredFile[] | null>(null);
   const [forceFolderTarget, setForceFolderTarget] = useState<{
     folder: FileFolder;
     inUseFileCount: number;
@@ -152,6 +154,17 @@ export function FilesPage() {
   // Drag & drop state
   const [draggingItem, setDraggingItem] = useState<FileTreeDragItem | null>(null);
   const [dropTarget, setDropTarget] = useState<DropTarget | null>(null);
+
+  // Multi-file selection, context menu & bulk folder move state
+  const [selectedFileIds, setSelectedFileIds] = useState<Set<number>>(new Set());
+  const [contextMenu, setContextMenu] = useState<{
+    x: number;
+    y: number;
+    targetFileIds: number[];
+  } | null>(null);
+  const [bulkMoveModalFileIds, setBulkMoveModalFileIds] = useState<number[] | null>(null);
+  const [bulkTargetFolderId, setBulkTargetFolderId] = useState<string>("");
+  const [bulkMoving, setBulkMoving] = useState(false);
 
   // Detail modal state
   const [selectedDetail, setSelectedDetail] = useState<StoredFileDetail | null>(null);
@@ -181,6 +194,15 @@ export function FilesPage() {
       ]);
       setFiles(fileData);
       setFolders(folderData);
+      setSelectedFileIds((prev) => {
+        if (prev.size === 0) return prev;
+        const valid = new Set(fileData.map((item) => item.id));
+        const next = new Set<number>();
+        for (const id of prev) {
+          if (valid.has(id)) next.add(id);
+        }
+        return next;
+      });
       setExpandedFolderIds((prev) => {
         if (prev.size > 0) return prev;
         return new Set(folderData.map((f) => f.id));
@@ -485,6 +507,66 @@ export function FilesPage() {
     }
   };
 
+  const executeBulkTrashFiles = async (targetFiles: StoredFile[], forceReferenced: boolean) => {
+    setError(null);
+    const results = await Promise.allSettled(
+      targetFiles.map((f) => api.deleteFile(f.id, forceReferenced && f.reference_count > 0)),
+    );
+    const failedIds = new Set<number>();
+    const deletedIds = new Set<number>();
+    results.forEach((res, idx) => {
+      const file = targetFiles[idx];
+      if (res.status === "fulfilled") {
+        deletedIds.add(file.id);
+      } else {
+        failedIds.add(file.id);
+      }
+    });
+
+    if (selectedDetail && deletedIds.has(selectedDetail.id)) {
+      setSelectedDetail(null);
+    }
+    if (deletedIds.size > 0) {
+      setNotice(`${deletedIds.size} 件のファイルをゴミ箱へ移動しました。`);
+    }
+    if (failedIds.size > 0) {
+      setError(`${failedIds.size} 件のファイルの削除に失敗しました。`);
+      setSelectedFileIds(failedIds);
+    } else {
+      setSelectedFileIds((prev) => {
+        const next = new Set(prev);
+        for (const id of deletedIds) next.delete(id);
+        return next;
+      });
+    }
+    await Promise.all([loadFilesAndFolders(), loadTrash()]);
+  };
+
+  const handleBulkTrashFiles = async (fileIds: number[]) => {
+    const idSet = new Set(fileIds);
+    const targetFiles = files.filter((f) => idSet.has(f.id));
+    if (targetFiles.length === 0) return;
+    if (targetFiles.length === 1) {
+      await handleDeleteFile(targetFiles[0]);
+      return;
+    }
+
+    const inUseCount = targetFiles.filter((f) => f.reference_count > 0).length;
+    if (inUseCount > 0) {
+      setForceBulkFilesTarget(targetFiles);
+      return;
+    }
+
+    if (
+      !window.confirm(
+        `選択した ${targetFiles.length} 件のファイルをゴミ箱へ移動しますか？（${TRASH_RETENTION_DAYS}日間保持され、復元できます）`,
+      )
+    ) {
+      return;
+    }
+    await executeBulkTrashFiles(targetFiles, false);
+  };
+
   const handleDeleteFolder = async (folder: FileFolder, skipConfirm = false) => {
     setError(null);
     const counts = countFileFolderDescendants(folder.id, folders, files);
@@ -545,8 +627,74 @@ export function FilesPage() {
     setDropTarget(null);
   };
 
+  const canDropItemOnFolder = (item: FileTreeDragItem, targetFolderId: number | null): boolean => {
+    if (item.kind === "file" && selectedFileIds.has(item.id) && selectedFileIds.size > 1) {
+      return Array.from(selectedFileIds).some((id) =>
+        canDropOnFileFolder({ kind: "file", id }, targetFolderId, folders, files),
+      );
+    }
+    return canDropOnFileFolder(item, targetFolderId, folders, files);
+  };
+
+  const handleBulkMoveFiles = async (fileIds: number[], targetFolderId: number | null) => {
+    const idSet = new Set(fileIds);
+    const movableFiles = files.filter((f) => idSet.has(f.id) && f.folder_id !== targetFolderId);
+    if (movableFiles.length === 0) {
+      setNotice("選択したファイルはすでに指定のフォルダにあります。");
+      setSelectedFileIds(new Set());
+      return;
+    }
+
+    setBulkMoving(true);
+    setError(null);
+    const movableIdSet = new Set(movableFiles.map((f) => f.id));
+    setFiles((curr) =>
+      curr.map((f) => (movableIdSet.has(f.id) ? { ...f, folder_id: targetFolderId } : f)),
+    );
+    if (targetFolderId !== null) {
+      setExpandedFolderIds((prev) => new Set(prev).add(targetFolderId));
+    }
+
+    try {
+      const results = await Promise.allSettled(
+        movableFiles.map((f) => api.updateFile(f.id, { folder_id: targetFolderId })),
+      );
+      const failedIds = new Set<number>();
+      let succeeded = 0;
+      results.forEach((res, idx) => {
+        if (res.status === "fulfilled") {
+          succeeded += 1;
+        } else {
+          failedIds.add(movableFiles[idx].id);
+        }
+      });
+
+      const destName =
+        targetFolderId === null
+          ? "ルート（未分類）"
+          : `フォルダ「${folderMap.get(targetFolderId)?.name ?? ""}」`;
+
+      if (succeeded > 0) {
+        setNotice(`${succeeded} 件のファイルを${destName}へ移動しました。`);
+      }
+      if (failedIds.size > 0) {
+        setError(`${failedIds.size} 件のファイルの移動に失敗しました。`);
+        setSelectedFileIds(failedIds);
+      } else {
+        setSelectedFileIds(new Set());
+      }
+      await loadFilesAndFolders();
+    } finally {
+      setBulkMoving(false);
+    }
+  };
+
   const handleMoveToFolder = async (item: FileTreeDragItem, targetFolderId: number | null) => {
-    if (!canDropOnFileFolder(item, targetFolderId, folders, files)) return;
+    if (!canDropItemOnFolder(item, targetFolderId)) return;
+    if (item.kind === "file" && selectedFileIds.has(item.id) && selectedFileIds.size > 1) {
+      await handleBulkMoveFiles(Array.from(selectedFileIds), targetFolderId);
+      return;
+    }
     setError(null);
     const prevFolders = folders;
     const prevFiles = files;
@@ -618,7 +766,7 @@ export function FilesPage() {
 
   const handleFolderDragOver = (e: React.DragEvent, targetFolderId: number | null) => {
     const item = resolveDraggedItem(e);
-    if (!item || !canDropOnFileFolder(item, targetFolderId, folders, files)) return;
+    if (!item || !canDropItemOnFolder(item, targetFolderId)) return;
     e.preventDefault();
     e.stopPropagation();
     e.dataTransfer.dropEffect = "move";
@@ -736,6 +884,67 @@ export function FilesPage() {
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "選択項目の完全削除に失敗しました。");
     }
+  };
+
+  const toggleFileSelection = (id: number) => {
+    setSelectedFileIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const allPageFilesSelected =
+    paginatedFiles.items.length > 0 &&
+    paginatedFiles.items.every((f) => selectedFileIds.has(f.id));
+
+  const toggleSelectAllPageFiles = () => {
+    setSelectedFileIds((prev) => {
+      const next = new Set(prev);
+      if (allPageFilesSelected) {
+        for (const f of paginatedFiles.items) {
+          next.delete(f.id);
+        }
+      } else {
+        for (const f of paginatedFiles.items) {
+          next.add(f.id);
+        }
+      }
+      return next;
+    });
+  };
+
+  useEffect(() => {
+    if (!contextMenu) return;
+    const closeMenu = () => setContextMenu(null);
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setContextMenu(null);
+      }
+    };
+    window.addEventListener("mousedown", closeMenu);
+    window.addEventListener("scroll", closeMenu, true);
+    window.addEventListener("keydown", handleKeyDown);
+    return () => {
+      window.removeEventListener("mousedown", closeMenu);
+      window.removeEventListener("scroll", closeMenu, true);
+      window.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [contextMenu]);
+
+  const handleFileRowContextMenu = (e: React.MouseEvent, file: StoredFile) => {
+    e.preventDefault();
+    setHoverPreview(null);
+    const targetIds =
+      selectedFileIds.has(file.id) && selectedFileIds.size > 0
+        ? Array.from(selectedFileIds)
+        : [file.id];
+    const menuWidth = 220;
+    const menuHeight = 144;
+    const x = Math.min(e.clientX, Math.max(8, window.innerWidth - menuWidth - 8));
+    const y = Math.min(e.clientY, Math.max(8, window.innerHeight - menuHeight - 8));
+    setContextMenu({ x, y, targetFileIds: targetIds });
   };
 
   const toggleTrashFileSelection = (id: number) => {
@@ -1523,6 +1732,16 @@ export function FilesPage() {
                 <table className="w-full text-left text-sm">
                   <thead className="border-b border-slate-200 bg-slate-50 text-xs font-semibold text-slate-600">
                     <tr>
+                      <th className="w-10 px-4 py-3">
+                        <input
+                          type="checkbox"
+                          checked={allPageFilesSelected}
+                          disabled={paginatedFiles.items.length === 0}
+                          onChange={toggleSelectAllPageFiles}
+                          aria-label="表示中のファイルをすべて選択"
+                          className="rounded border-slate-300"
+                        />
+                      </th>
                       <th className="px-4 py-3">ファイル名</th>
                       <th className="px-4 py-3">アップロード日時</th>
                       <th className="px-4 py-3">操作</th>
@@ -1553,6 +1772,7 @@ export function FilesPage() {
                             isOver ? "bg-blue-50 ring-2 ring-inset ring-blue-500" : "hover:bg-slate-50/70"
                           }`}
                         >
+                          <td className="w-10 px-4 py-3" />
                           <td className="px-4 py-3" colSpan={2}>
                             <div className="flex items-center gap-2">
                               <GripVertical
@@ -1599,6 +1819,7 @@ export function FilesPage() {
 
                     {paginatedFiles.items.map((f) => {
                       const hasDesc = Boolean(f.description.trim());
+                      const isFileSelected = selectedFileIds.has(f.id);
                       const fileAncestors =
                         selectedScope === "all" && f.folder_id !== null
                           ? getFileFolderAncestors(f.folder_id, folders)
@@ -1610,12 +1831,24 @@ export function FilesPage() {
                           data-file-id={f.id}
                           onDragStart={(e) => handleDragStart(e, { kind: "file", id: f.id })}
                           onDragEnd={handleDragEnd}
+                          onContextMenu={(e) => handleFileRowContextMenu(e, f)}
                           className={`align-top transition-colors ${
                             draggingItem?.kind === "file" && draggingItem.id === f.id
                               ? "opacity-50 bg-blue-50/40"
-                              : "hover:bg-slate-50/70"
+                              : isFileSelected
+                                ? "bg-blue-50/50 hover:bg-blue-50/80"
+                                : "hover:bg-slate-50/70"
                           }`}
                         >
+                          <td className="w-10 px-4 py-3">
+                            <input
+                              type="checkbox"
+                              checked={isFileSelected}
+                              onChange={() => toggleFileSelection(f.id)}
+                              aria-label={`${f.original_filename} を選択`}
+                              className="mt-0.5 rounded border-slate-300"
+                            />
+                          </td>
                           <td className="px-4 py-3">
                             <div className="flex items-start gap-2">
                               <GripVertical
@@ -2221,6 +2454,196 @@ export function FilesPage() {
                   setForceTarget(null);
                   setNotice("参照リンクを解除し、ファイルをゴミ箱へ移動しました。");
                   await Promise.all([loadFilesAndFolders(), loadTrash()]);
+                }}
+                className="rounded-lg bg-red-600 px-4 py-1.5 text-sm font-medium text-white hover:bg-red-700"
+              >
+                リンク解除してゴミ箱へ移動
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Right-click Context Menu for File Rows */}
+      {contextMenu && (
+        <div
+          role="menu"
+          aria-label="ファイル操作メニュー"
+          onMouseDown={(e) => e.stopPropagation()}
+          style={{ top: contextMenu.y, left: contextMenu.x }}
+          className="fixed z-50 min-w-[200px] rounded-xl border border-slate-200 bg-white p-1.5 shadow-lg"
+        >
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              const targetIds = contextMenu.targetFileIds;
+              setContextMenu(null);
+              setBulkTargetFolderId(typeof selectedScope === "number" ? String(selectedScope) : "");
+              setBulkMoveModalFileIds(targetIds);
+            }}
+            className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-xs font-medium text-slate-700 hover:bg-blue-50 hover:text-blue-700 focus-visible:bg-blue-50 focus-visible:outline-none"
+          >
+            <FolderInput className="h-4 w-4 shrink-0" aria-hidden="true" />
+            <span>
+              フォルダへ移動
+              {contextMenu.targetFileIds.length > 1
+                ? ` (${contextMenu.targetFileIds.length} 件)`
+                : ""}
+            </span>
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              const targetIds = contextMenu.targetFileIds;
+              setContextMenu(null);
+              void handleBulkTrashFiles(targetIds);
+            }}
+            className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-xs font-medium text-rose-600 hover:bg-rose-50 hover:text-rose-700 focus-visible:bg-rose-50 focus-visible:outline-none"
+          >
+            <Trash2 className="h-4 w-4 shrink-0" aria-hidden="true" />
+            <span>
+              ゴミ箱へ移動
+              {contextMenu.targetFileIds.length > 1
+                ? ` (${contextMenu.targetFileIds.length} 件)`
+                : ""}
+            </span>
+          </button>
+          {selectedFileIds.size > 0 && (
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                setSelectedFileIds(new Set());
+                setContextMenu(null);
+              }}
+              className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-xs font-medium text-slate-500 hover:bg-slate-100 hover:text-slate-700 focus-visible:bg-slate-100 focus-visible:outline-none"
+            >
+              <X className="h-4 w-4 shrink-0" aria-hidden="true" />
+              <span>選択をすべて解除</span>
+            </button>
+          )}
+        </div>
+      )}
+
+      {/* Bulk / Single File Move Destination Modal */}
+      {bulkMoveModalFileIds && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="フォルダへ移動"
+        >
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              if (bulkMoving) return;
+              const targetFolderId =
+                bulkTargetFolderId === "" ? null : Number(bulkTargetFolderId);
+              await handleBulkMoveFiles(bulkMoveModalFileIds, targetFolderId);
+              setBulkMoveModalFileIds(null);
+            }}
+            className="w-full max-w-md rounded-2xl bg-white p-6 shadow-xl space-y-4"
+          >
+            <div className="flex items-start justify-between gap-2">
+              <div className="min-w-0 space-y-0.5">
+                <h2 className="text-base font-bold text-slate-900">フォルダへ移動</h2>
+                <p className="truncate text-xs text-slate-500">
+                  {bulkMoveModalFileIds.length === 1
+                    ? (files.find((f) => f.id === bulkMoveModalFileIds[0])?.original_filename ??
+                      "1 件のファイル")
+                    : `${bulkMoveModalFileIds.length} 件のファイルを移動`}
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={bulkMoving}
+                onClick={() => setBulkMoveModalFileIds(null)}
+                aria-label="閉じる"
+                className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700 disabled:opacity-40"
+              >
+                <X className="h-5 w-5" aria-hidden="true" />
+              </button>
+            </div>
+
+            <div>
+              <label className="mb-1.5 block text-xs font-semibold text-slate-700">
+                移動先フォルダ
+              </label>
+              <select
+                aria-label="移動先フォルダ"
+                value={bulkTargetFolderId}
+                onChange={(e) => setBulkTargetFolderId(e.target.value)}
+                disabled={bulkMoving}
+                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-800 focus:border-blue-500 focus:outline-none"
+              >
+                <option value="">ルート（未分類）</option>
+                {allFolderSelectOptions.map((opt) => (
+                  <option key={opt.id} value={opt.id}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                disabled={bulkMoving}
+                onClick={() => setBulkMoveModalFileIds(null)}
+                className="rounded-lg border border-slate-300 bg-white px-4 py-1.5 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-40"
+              >
+                キャンセル
+              </button>
+              <button
+                type="submit"
+                disabled={bulkMoving}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-4 py-1.5 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-40"
+              >
+                <FolderInput className="h-4 w-4" aria-hidden="true" />
+                {bulkMoving ? "移動中..." : "移動"}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Force Delete Multiple Files Confirm Modal */}
+      {forceBulkFilesTarget && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="参照中ファイルを含む複数ファイルの削除確認"
+        >
+          <div className="w-full max-w-md rounded-2xl bg-white p-6 shadow-xl space-y-4">
+            <h2 className="text-base font-bold text-red-700">
+              参照中ファイルを含む複数ファイルの削除確認
+            </h2>
+            <p className="text-sm text-slate-600">
+              選択した <strong>{forceBulkFilesTarget.length} 件</strong> のファイルのうち、{" "}
+              <strong>
+                {forceBulkFilesTarget.filter((f) => f.reference_count > 0).length} 件
+              </strong>{" "}
+              はタスクまたは作業項目から参照されています。
+              ゴミ箱へ移動するとそれらの添付リンクが解除されます（{TRASH_RETENTION_DAYS}
+              日間保持され、復元できます）。よろしいですか？
+            </p>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setForceBulkFilesTarget(null)}
+                className="rounded-lg border border-slate-300 px-4 py-1.5 text-sm"
+              >
+                キャンセル
+              </button>
+              <button
+                type="button"
+                onClick={async () => {
+                  const targets = forceBulkFilesTarget;
+                  setForceBulkFilesTarget(null);
+                  await executeBulkTrashFiles(targets, true);
                 }}
                 className="rounded-lg bg-red-600 px-4 py-1.5 text-sm font-medium text-white hover:bg-red-700"
               >
