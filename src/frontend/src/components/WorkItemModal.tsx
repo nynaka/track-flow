@@ -13,13 +13,24 @@ import {
 } from "lucide-react";
 import { useEffect, useState } from "react";
 import { api, ApiError } from "../api/client";
-import type { FileFolder, Priority, StoredFile, WorkItemComment, WorkItemDetail } from "../types/api";
+import type {
+  Attachment,
+  FileFolder,
+  Priority,
+  StoredFile,
+  WorkItemComment,
+  WorkItemDetail,
+} from "../types/api";
 import { formatJstDateTime, parseUtcTimestamp } from "../utils/datetime";
 import { PRIORITIES, getPriorityLabel } from "../utils/priority";
 import { openWorkItemPopout } from "../utils/workItemPopout";
+import {
+  AttachmentDescriptionDialog,
+  AttachmentLinkDialog,
+  AttachmentUploadDialog,
+} from "./AttachmentDialogs";
 import { CommentEditorDialog } from "./CommentEditorDialog";
 import { CommentTagBadges } from "./CommentTagSelector";
-import { FilePickerField } from "./FilePickerModal";
 import { MarkdownEditor } from "./MarkdownEditor";
 import { MarkdownHelpPanel, type MarkdownHelpTab } from "./MarkdownHelpPanel";
 import { MarkdownView } from "./MarkdownView";
@@ -51,16 +62,13 @@ export function WorkItemModal({
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
-  // Attachment upload & reuse
-  const [uploadDesc, setUploadDesc] = useState("");
-  const [selectedFile, setSelectedFile] = useState<File | null>(null);
+  // Attachment dialogs & picker data
   const [existingFiles, setExistingFiles] = useState<StoredFile[]>([]);
   const [fileFolders, setFileFolders] = useState<FileFolder[]>([]);
   const [loadingFilePicker, setLoadingFilePicker] = useState(false);
-  const [linkFileId, setLinkFileId] = useState<string>("");
-  const [linkDesc, setLinkDesc] = useState("");
-  const [editingAttId, setEditingAttId] = useState<number | null>(null);
-  const [editingAttDesc, setEditingAttDesc] = useState("");
+  const [attachmentDialog, setAttachmentDialog] = useState<
+    { mode: "upload" } | { mode: "link" } | { mode: "edit"; attachment: Attachment } | null
+  >(null);
 
   // Comments dialog
   const [commentDialog, setCommentDialog] = useState<
@@ -125,41 +133,28 @@ export function WorkItemModal({
     }
   };
 
-  const handleUpload = async () => {
-    if (!selectedFile) return;
+  const handleUpload = async (file: File, desc: string) => {
     setError(null);
     setNotice(null);
-    try {
-      const att = await api.uploadAttachment(item.id, selectedFile, uploadDesc);
-      setSelectedFile(null);
-      setUploadDesc("");
-      setNotice(
-        att.deduplicated
-          ? "既存の同一物理ファイルを再利用してリンクしました（重複保存なし）。"
-          : "ファイルをアップロードしました。",
-      );
-      await onUpdated();
-      api.listFiles().then(setExistingFiles).catch(() => {});
-    } catch (err) {
-      setError(err instanceof ApiError ? err.message : "アップロードに失敗しました。");
-    }
+    const att = await api.uploadAttachment(item.id, file, desc);
+    setNotice(
+      att.deduplicated
+        ? "既存の同一物理ファイルを再利用してリンクしました（重複保存なし）。"
+        : "ファイルをアップロードしました。",
+    );
+    await onUpdated();
+    api.listFiles().then(setExistingFiles).catch(() => {});
   };
 
-  const handleLinkExisting = async () => {
-    if (!linkFileId) return;
+  const handleLinkExisting = async (fileId: number, desc: string) => {
     setError(null);
-    try {
-      await api.linkExistingFile(item.id, {
-        file_id: Number(linkFileId),
-        description: linkDesc,
-      });
-      setLinkFileId("");
-      setLinkDesc("");
-      setNotice("既存ファイルをリンクしました。");
-      await onUpdated();
-    } catch (err) {
-      setError(err instanceof ApiError ? err.message : "リンクに失敗しました。");
-    }
+    setNotice(null);
+    await api.linkExistingFile(item.id, {
+      file_id: fileId,
+      description: desc,
+    });
+    setNotice("既存ファイルをリンクしました。");
+    await onUpdated();
   };
 
   const handleOpenPopout = () => {
@@ -376,62 +371,26 @@ export function WorkItemModal({
 
           {/* Attachments Section */}
           <section className="border-t border-slate-200 pt-5 space-y-3">
-            <h3 className="flex items-center gap-2 text-sm font-bold text-slate-900">
-              <Paperclip className="h-4 w-4 text-slate-500" />
-              添付ファイル ({item.attachments.length})
-            </h3>
-
-            <div className="grid grid-cols-1 gap-4 rounded-xl bg-slate-50 p-4 md:grid-cols-2">
-              <div className="space-y-2">
-                <div className="text-xs font-semibold text-slate-700">新規アップロード</div>
-                <input
-                  type="file"
-                  onChange={(e) => setSelectedFile(e.target.files?.[0] ?? null)}
-                  className="block w-full text-xs text-slate-600 file:mr-2 file:rounded-md file:border-0 file:bg-blue-50 file:px-3 file:py-1.5 file:text-xs file:font-medium file:text-blue-700 hover:file:bg-blue-100"
-                />
-                <MarkdownEditor
-                  label="説明（Markdown 対応）"
-                  placeholder="ファイルの簡単な説明（Markdown 形式で数行記述できます）"
-                  value={uploadDesc}
-                  onChange={setUploadDesc}
-                  rows={3}
-                />
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="flex items-center gap-2 text-sm font-bold text-slate-900">
+                <Paperclip className="h-4 w-4 text-slate-500" aria-hidden="true" />
+                添付ファイル ({item.attachments.length})
+              </h3>
+              <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
-                  disabled={!selectedFile}
-                  onClick={handleUpload}
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-slate-800 px-3 py-1.5 text-xs font-medium text-white hover:bg-slate-900 disabled:opacity-40"
+                  onClick={() => setAttachmentDialog({ mode: "upload" })}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-slate-800 px-3 py-1.5 text-xs font-medium text-white hover:bg-slate-900 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600"
                 >
-                  <Upload className="h-3.5 w-3.5" />
-                  アップロード
+                  <Upload className="h-3.5 w-3.5" aria-hidden="true" />
+                  ファイルをアップロード
                 </button>
-              </div>
-
-              <div className="space-y-2">
-                <div className="text-xs font-semibold text-slate-700">アップロード済みファイルを再利用リンク</div>
-                <FilePickerField
-                  files={existingFiles}
-                  folders={fileFolders}
-                  selectedFileId={linkFileId}
-                  onChange={setLinkFileId}
-                  onOpenPicker={() => void refreshFilePickerData()}
-                  loading={loadingFilePicker}
-                  ariaLabel="既存ファイル選択"
-                />
-                <MarkdownEditor
-                  label="説明（Markdown 対応）"
-                  placeholder="この作業項目での説明（Markdown 形式で数行記述できます）"
-                  value={linkDesc}
-                  onChange={setLinkDesc}
-                  rows={3}
-                />
                 <button
                   type="button"
-                  disabled={!linkFileId}
-                  onClick={handleLinkExisting}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-40"
+                  onClick={() => setAttachmentDialog({ mode: "link" })}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600"
                 >
-                  <Link2 className="h-3.5 w-3.5" />
+                  <Link2 className="h-3.5 w-3.5" aria-hidden="true" />
                   既存ファイルをリンク
                 </button>
               </div>
@@ -448,89 +407,57 @@ export function WorkItemModal({
                         parseUtcTimestamp(a.created_at).getTime() || b.id - a.id,
                   )
                   .map((att) => (
-                  <li key={att.id} className="space-y-2 p-3">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="min-w-0 flex-1 flex flex-wrap items-baseline gap-2">
-                        <span className="text-sm font-medium text-slate-900 truncate">
-                          {att.display_filename}
-                        </span>
-                        <span className="text-xs text-slate-400">
-                          {(att.file_size / 1024).toFixed(1)} KB
-                        </span>
-                        <span className="text-xs text-slate-400">
-                          アップロード: {formatJstDateTime(att.created_at)}
-                        </span>
-                      </div>
-                      <div className="flex items-center gap-1.5">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setEditingAttId(att.id);
-                            setEditingAttDesc(att.description);
-                          }}
-                          className="rounded-md px-2 py-1 text-xs text-slate-600 hover:bg-slate-100"
-                        >
-                          説明編集
-                        </button>
-                        <a
-                          href={api.getFileDownloadUrl(att.file_id, att.display_filename)}
-                          className="inline-flex items-center gap-1 rounded-md bg-blue-50 px-2 py-1 text-xs font-medium text-blue-700 hover:bg-blue-100"
-                        >
-                          <Download className="h-3.5 w-3.5" />
-                          DL
-                        </a>
-                        <button
-                          type="button"
-                          onClick={async () => {
-                            await api.unlinkAttachment(att.id);
-                            await onUpdated();
-                          }}
-                          aria-label="添付リンク解除"
-                          className="rounded-md p-1 text-red-600 hover:bg-red-50"
-                        >
-                          <Trash2 className="h-4 w-4" />
-                        </button>
-                      </div>
-                    </div>
-
-                    {editingAttId === att.id ? (
-                      <div className="space-y-2">
-                        <MarkdownEditor
-                          label="説明（Markdown 対応）"
-                          value={editingAttDesc}
-                          onChange={setEditingAttDesc}
-                          rows={3}
-                        />
-                        <div className="flex justify-end gap-2">
+                    <li key={att.id} className="space-y-2 p-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="min-w-0 flex-1 flex flex-wrap items-baseline gap-2">
+                          <span className="text-sm font-medium text-slate-900 truncate">
+                            {att.display_filename}
+                          </span>
+                          <span className="text-xs text-slate-400">
+                            {(att.file_size / 1024).toFixed(1)} KB
+                          </span>
+                          <span className="text-xs text-slate-400">
+                            アップロード: {formatJstDateTime(att.created_at)}
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-1.5">
                           <button
                             type="button"
-                            onClick={() => setEditingAttId(null)}
-                            className="rounded-lg border border-slate-300 px-3 py-1 text-xs text-slate-600 hover:bg-slate-50"
+                            onClick={() => setAttachmentDialog({ mode: "edit", attachment: att })}
+                            className="rounded-md px-2 py-1 text-xs text-slate-600 hover:bg-slate-100"
                           >
-                            キャンセル
+                            説明編集
                           </button>
+                          <a
+                            href={api.getFileDownloadUrl(att.file_id, att.display_filename)}
+                            className="inline-flex items-center gap-1 rounded-md bg-blue-50 px-2 py-1 text-xs font-medium text-blue-700 hover:bg-blue-100"
+                          >
+                            <Download className="h-3.5 w-3.5" />
+                            DL
+                          </a>
                           <button
                             type="button"
                             onClick={async () => {
-                              await api.updateAttachment(att.id, { description: editingAttDesc });
-                              setEditingAttId(null);
+                              await api.unlinkAttachment(att.id);
                               await onUpdated();
                             }}
-                            className="rounded-lg bg-blue-600 px-3 py-1 text-xs font-medium text-white hover:bg-blue-700"
+                            aria-label="添付リンク解除"
+                            className="rounded-md p-1 text-red-600 hover:bg-red-50"
                           >
-                            保存
+                            <Trash2 className="h-4 w-4" />
                           </button>
                         </div>
                       </div>
-                    ) : att.description.trim() ? (
-                      <div className="rounded-lg bg-slate-50/70 px-3 py-2">
-                        <MarkdownView content={att.description} />
-                      </div>
-                    ) : (
-                      <div className="text-xs text-slate-400">説明なし</div>
-                    )}
-                  </li>
-                ))}
+
+                      {att.description.trim() ? (
+                        <div className="rounded-lg bg-slate-50/70 px-3 py-2">
+                          <MarkdownView content={att.description} />
+                        </div>
+                      ) : (
+                        <div className="text-xs text-slate-400">説明なし</div>
+                      )}
+                    </li>
+                  ))}
               </ul>
             )}
           </section>
@@ -600,24 +527,62 @@ export function WorkItemModal({
     </div>
   );
 
-  const commentDialogElement = commentDialog && (
-    <CommentEditorDialog
-      key={commentDialog.mode === "edit" ? `edit-${commentDialog.comment.id}` : "create"}
-      title={commentDialog.mode === "edit" ? "コメントを編集" : "コメントを追加"}
-      subtitle={`作業項目: ${item.title}`}
-      initialBody={commentDialog.mode === "edit" ? commentDialog.comment.body : ""}
-      initialTags={commentDialog.mode === "edit" ? (commentDialog.comment.tags ?? []) : []}
-      submitLabel={commentDialog.mode === "edit" ? "更新" : "コメント投稿"}
-      onSubmit={async (body, tags) => {
-        if (commentDialog.mode === "edit") {
-          await api.updateWorkItemComment(commentDialog.comment.id, body, tags);
-        } else {
-          await api.createWorkItemComment(item.id, body, tags);
-        }
-        await onUpdated();
-      }}
-      onClose={() => setCommentDialog(null)}
-    />
+  const overlayDialogs = (
+    <>
+      {attachmentDialog?.mode === "upload" && (
+        <AttachmentUploadDialog
+          subtitle={`作業項目: ${item.title}`}
+          onUpload={handleUpload}
+          onClose={() => setAttachmentDialog(null)}
+        />
+      )}
+
+      {attachmentDialog?.mode === "link" && (
+        <AttachmentLinkDialog
+          subtitle={`作業項目: ${item.title}`}
+          files={existingFiles}
+          folders={fileFolders}
+          loadingPicker={loadingFilePicker}
+          onOpenPicker={() => void refreshFilePickerData()}
+          onLink={handleLinkExisting}
+          onClose={() => setAttachmentDialog(null)}
+        />
+      )}
+
+      {attachmentDialog?.mode === "edit" && (
+        <AttachmentDescriptionDialog
+          key={`edit-att-${attachmentDialog.attachment.id}`}
+          filename={attachmentDialog.attachment.display_filename}
+          subtitle={`作業項目: ${item.title}`}
+          initialDescription={attachmentDialog.attachment.description}
+          onSave={async (desc) => {
+            await api.updateAttachment(attachmentDialog.attachment.id, { description: desc });
+            await onUpdated();
+          }}
+          onClose={() => setAttachmentDialog(null)}
+        />
+      )}
+
+      {commentDialog && (
+        <CommentEditorDialog
+          key={commentDialog.mode === "edit" ? `edit-${commentDialog.comment.id}` : "create"}
+          title={commentDialog.mode === "edit" ? "コメントを編集" : "コメントを追加"}
+          subtitle={`作業項目: ${item.title}`}
+          initialBody={commentDialog.mode === "edit" ? commentDialog.comment.body : ""}
+          initialTags={commentDialog.mode === "edit" ? (commentDialog.comment.tags ?? []) : []}
+          submitLabel={commentDialog.mode === "edit" ? "更新" : "コメント投稿"}
+          onSubmit={async (body, tags) => {
+            if (commentDialog.mode === "edit") {
+              await api.updateWorkItemComment(commentDialog.comment.id, body, tags);
+            } else {
+              await api.createWorkItemComment(item.id, body, tags);
+            }
+            await onUpdated();
+          }}
+          onClose={() => setCommentDialog(null)}
+        />
+      )}
+    </>
   );
 
   if (isPage) {
@@ -646,7 +611,7 @@ export function WorkItemModal({
           </header>
           {innerContent}
         </div>
-        {commentDialogElement}
+        {overlayDialogs}
       </>
     );
   }
@@ -685,7 +650,7 @@ export function WorkItemModal({
           {innerContent}
         </div>
       </div>
-      {commentDialogElement}
+      {overlayDialogs}
     </>
   );
 }

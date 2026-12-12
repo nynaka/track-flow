@@ -185,7 +185,20 @@ describe("WorkItemModal progress auto-completion", () => {
       await Promise.resolve();
     });
 
-    const pickerTrigger = container.querySelector<HTMLButtonElement>(
+    // Open dedicated "既存ファイルをリンク" dialog first
+    const openLinkDialogBtn = Array.from(container.querySelectorAll("button")).find(
+      (b) => b.textContent?.trim() === "既存ファイルをリンク",
+    )!;
+    act(() => {
+      openLinkDialogBtn.click();
+    });
+
+    const linkDialog = container.querySelector<HTMLElement>(
+      '[role="dialog"][aria-label="既存ファイルをリンク"]',
+    )!;
+    expect(linkDialog).not.toBeNull();
+
+    const pickerTrigger = linkDialog.querySelector<HTMLButtonElement>(
       'button[aria-label="既存ファイル選択"]',
     )!;
     await act(async () => {
@@ -194,9 +207,8 @@ describe("WorkItemModal progress auto-completion", () => {
       await Promise.resolve();
     });
 
-    const dialog = container.querySelector('[role="dialog"]')!;
-    expect(dialog).not.toBeNull();
-    const listSection = dialog.querySelector('section[aria-label="ファイル一覧"]')!;
+    const listSection = container.querySelector('section[aria-label="ファイル一覧"]')!;
+    expect(listSection).not.toBeNull();
 
     // Navigate into "設計書" folder
     const folderBtn = Array.from(listSection.querySelectorAll("button")).find((b) =>
@@ -214,15 +226,15 @@ describe("WorkItemModal progress auto-completion", () => {
       fileBtn.dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
     });
 
-    expect(container.textContent).toContain("api-spec.pdf");
-    expect(container.textContent).toContain("設計書");
+    expect(linkDialog.textContent).toContain("api-spec.pdf");
+    expect(linkDialog.textContent).toContain("設計書");
 
-    // Click "既存ファイルをリンク"
-    const linkBtn = Array.from(container.querySelectorAll("button")).find((b) =>
-      b.textContent?.includes("既存ファイルをリンク"),
-    )!;
+    // Submit the link dialog form
     await act(async () => {
-      linkBtn.click();
+      linkDialog
+        .querySelector("form")!
+        .dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+      await Promise.resolve();
       await Promise.resolve();
     });
 
