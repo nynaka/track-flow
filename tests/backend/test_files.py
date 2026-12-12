@@ -412,7 +412,7 @@ def test_file_folders_preserved_across_backup_roundtrip(client: TestClient) -> N
     exported = client.get("/api/v1/export", params={"format": "json"})
     assert exported.status_code == 200
     bundle = exported.json()
-    assert bundle["manifest"]["format_version"] == "2.5"
+    assert bundle["manifest"]["format_version"] == "2.6"
     assert bundle["manifest"]["counts"]["file_folders"] == 2
     assert len(bundle["data"]["file_folders"]) == 2
     assert bundle["data"]["stored_files"][0]["folder_id"] == child["id"]

@@ -62,7 +62,7 @@ def test_note_versions_preserved_across_backup_roundtrip(client: TestClient) -> 
     exported = client.get("/api/v1/export", params={"format": "json"})
     assert exported.status_code == 200
     bundle = exported.json()
-    assert bundle["manifest"]["format_version"] == "2.5"
+    assert bundle["manifest"]["format_version"] == "2.6"
     assert len(bundle["data"]["note_versions"]) == 1
     assert bundle["data"]["note_versions"][0]["title"] == "Original"
 

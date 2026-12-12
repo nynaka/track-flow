@@ -40,6 +40,7 @@ import type {
   TaskZipImportResult,
   TrashedFile,
   TrashedFileFolder,
+  WbsBanner,
   WorkItemComment,
   WorkItemDetail,
 } from "../types/api";
@@ -920,6 +921,18 @@ export const api = {
   deleteChecklistItem(itemId: number): Promise<void> {
     return request<void>(`/ledgers/checklists/${itemId}`, {
       method: "DELETE",
+    });
+  },
+
+  // App Settings / WBS Memo Banner
+  getWbsBanner(): Promise<WbsBanner> {
+    return request<WbsBanner>("/settings/wbs-banner");
+  },
+  updateWbsBanner(content: string): Promise<WbsBanner> {
+    return request<WbsBanner>("/settings/wbs-banner", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ content }),
     });
   },
 };

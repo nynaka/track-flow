@@ -229,6 +229,13 @@ class ExportChecklistItemRecord(BaseModel):
     updated_at: datetime | None = None
 
 
+class ExportAppSettingRecord(BaseModel):
+    key: str = Field(min_length=1, max_length=100)
+    value: str = ""
+    created_at: datetime | None = None
+    updated_at: datetime | None = None
+
+
 class ExportCounts(BaseModel):
     tasks: int = 0
     work_items: int = 0
@@ -247,10 +254,11 @@ class ExportCounts(BaseModel):
     lessons_learned: int = 0
     risks: int = 0
     checklist_items: int = 0
+    app_settings: int = 0
 
 
 class ExportManifest(BaseModel):
-    format_version: str = "2.4"
+    format_version: str = "2.6"
     app: str = "track-flow"
     exported_at: datetime | None = None
     includes_files: bool = False
@@ -277,6 +285,7 @@ class ExportData(BaseModel):
     lessons_learned: list[ExportLessonLearnedRecord] = []
     risks: list[ExportRiskRecord] = []
     checklist_items: list[ExportChecklistItemRecord] = []
+    app_settings: list[ExportAppSettingRecord] = []
 
 
 class ExportBundle(BaseModel):

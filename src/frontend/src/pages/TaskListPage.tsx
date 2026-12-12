@@ -1,13 +1,16 @@
-import { ChevronDown, ChevronRight, Plus, Search, Upload } from "lucide-react";
+import { ChevronDown, ChevronRight, Pencil, Plus, Search, StickyNote, Upload } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { api, ApiError } from "../api/client";
 import { MarkdownEditor } from "../components/MarkdownEditor";
+import { MarkdownView } from "../components/MarkdownView";
 import { PrioritySelect } from "../components/PriorityBadge";
 import { TaskStatusBadge, TaskStatusSelect } from "../components/TaskStatusBadge";
 import { TaskZipImportModal } from "../components/TaskZipImportModal";
+import { WbsBannerDialog } from "../components/WbsBannerDialog";
 import { WbsGantt, type WbsRowItem } from "../components/WbsGantt";
-import type { Priority, TaskStatus, TaskSummary } from "../types/api";
+import type { Priority, TaskStatus, TaskSummary, WbsBanner } from "../types/api";
+import { formatJstDateTime } from "../utils/datetime";
 import { PRIORITIES, getPriorityLabel } from "../utils/priority";
 import { TASK_STATUSES, getTaskStatusLabel } from "../utils/taskStatus";
 import { buildTaskTree, reorderList, type TreeNode, type WbsScale } from "../utils/wbs";
@@ -27,6 +30,11 @@ export function TaskListPage() {
   const [scale, setScale] = useState<WbsScale>("day");
   const [collapsed, setCollapsed] = useState<Set<number>>(new Set());
   const [updatingId, setUpdatingId] = useState<number | null>(null);
+
+  // WBS memo banner state
+  const [banner, setBanner] = useState<WbsBanner>({ content: "", updated_at: null });
+  const [bannerCollapsed, setBannerCollapsed] = useState(false);
+  const [showBannerDialog, setShowBannerDialog] = useState(false);
 
   // Create modal
   const [showCreate, setShowCreate] = useState(false);
@@ -58,6 +66,21 @@ export function TaskListPage() {
   useEffect(() => {
     void fetchTasks();
   }, [fetchTasks]);
+
+  useEffect(() => {
+    let active = true;
+    api
+      .getWbsBanner()
+      .then((data) => {
+        if (active) setBanner(data);
+      })
+      .catch(() => {
+        // Optional memo banner; ignore fetch failures so task list remains usable
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const openCreateModal = async () => {
     setShowCreate(true);
@@ -211,6 +234,16 @@ export function TaskListPage() {
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
+          {!banner.content.trim() && (
+            <button
+              type="button"
+              onClick={() => setShowBannerDialog(true)}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-amber-300 bg-amber-50/70 px-3.5 py-2 text-sm font-medium text-amber-900 shadow-xs hover:bg-amber-100/80 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600"
+            >
+              <StickyNote className="h-4 w-4" aria-hidden="true" />
+              メモバナーを追加
+            </button>
+          )}
           <button
             type="button"
             onClick={async () => {
@@ -236,6 +269,53 @@ export function TaskListPage() {
           </button>
         </div>
       </div>
+
+      {/* Memo Banner */}
+      {banner.content.trim() && (
+        <section
+          role="region"
+          aria-label="メモバナー"
+          className="rounded-xl border border-amber-200 bg-amber-50/60 shadow-xs"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5">
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setBannerCollapsed((v) => !v)}
+                aria-expanded={!bannerCollapsed}
+                aria-label={bannerCollapsed ? "メモバナーを展開" : "メモバナーを折りたたむ"}
+                className="rounded p-0.5 text-amber-800 hover:bg-amber-100 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-blue-600"
+              >
+                {bannerCollapsed ? (
+                  <ChevronRight className="h-4 w-4" aria-hidden="true" />
+                ) : (
+                  <ChevronDown className="h-4 w-4" aria-hidden="true" />
+                )}
+              </button>
+              <StickyNote className="h-4 w-4 text-amber-600" aria-hidden="true" />
+              <span className="text-xs font-bold text-amber-900">メモ・備忘録</span>
+              {banner.updated_at && (
+                <span className="text-[11px] text-amber-800/70">
+                  更新: {formatJstDateTime(banner.updated_at)}
+                </span>
+              )}
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowBannerDialog(true)}
+              className="inline-flex items-center gap-1 rounded-md border border-amber-300/80 bg-white px-2.5 py-1 text-xs font-medium text-amber-900 hover:bg-amber-100/70 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-blue-600"
+            >
+              <Pencil className="h-3 w-3" aria-hidden="true" />
+              編集
+            </button>
+          </div>
+          {!bannerCollapsed && (
+            <div className="border-t border-amber-200/70 bg-white/75 px-4 py-3 rounded-b-xl">
+              <MarkdownView content={banner.content} />
+            </div>
+          )}
+        </section>
+      )}
 
       {/* Filter Bar */}
       <div className="flex flex-wrap items-end gap-3 rounded-xl border border-slate-200 bg-white p-4 shadow-xs">
@@ -527,6 +607,19 @@ export function TaskListPage() {
             </div>
           </form>
         </div>
+      )}
+
+      {showBannerDialog && (
+        <WbsBannerDialog
+          title={banner.content.trim() ? "メモバナーを編集" : "メモバナーを追加"}
+          initialContent={banner.content}
+          onSave={async (nextContent) => {
+            const updated = await api.updateWbsBanner(nextContent);
+            setBanner(updated);
+            setBannerCollapsed(false);
+          }}
+          onClose={() => setShowBannerDialog(false)}
+        />
       )}
 
       <TaskZipImportModal

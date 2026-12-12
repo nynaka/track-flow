@@ -30,9 +30,11 @@ from app.models.ledger import (
     RiskStatus,
 )
 from app.models.note import Note, NoteFolder, NoteVersion
+from app.models.setting import AppSetting
 from app.models.task import ArchiveState, Priority, Task, TaskStatus, utcnow
 from app.models.work_item import WorkItem
 from app.schemas.transfer import (
+    ExportAppSettingRecord,
     ExportAttachmentRecord,
     ExportBundle,
     ExportChecklistItemRecord,
@@ -59,7 +61,7 @@ from app.schemas.transfer import (
 )
 from app.services.file_service import compute_relative_storage_path, sanitize_filename
 
-SUPPORTED_FORMAT_VERSION = "2.5"
+SUPPORTED_FORMAT_VERSION = "2.6"
 ACCEPTED_FORMAT_VERSIONS = {
     "1.0",
     "1.1",
@@ -77,6 +79,7 @@ ACCEPTED_FORMAT_VERSIONS = {
     "2.3",
     "2.4",
     "2.5",
+    "2.6",
 }
 
 
@@ -102,6 +105,7 @@ def build_export_bundle(db: Session, includes_files: bool) -> ExportBundle:
     lessons_learned = db.scalars(select(LessonLearned).order_by(LessonLearned.id)).all()
     risks = db.scalars(select(Risk).order_by(Risk.id)).all()
     checklist_items = db.scalars(select(ChecklistItem).order_by(ChecklistItem.id)).all()
+    app_settings = db.scalars(select(AppSetting).order_by(AppSetting.key)).all()
 
     data = ExportData(
         tasks=[
@@ -333,6 +337,15 @@ def build_export_bundle(db: Session, includes_files: bool) -> ExportBundle:
             )
             for ci in checklist_items
         ],
+        app_settings=[
+            ExportAppSettingRecord(
+                key=s.key,
+                value=s.value,
+                created_at=s.created_at,
+                updated_at=s.updated_at,
+            )
+            for s in app_settings
+        ],
     )
     manifest = ExportManifest(
         format_version=SUPPORTED_FORMAT_VERSION,
@@ -357,6 +370,7 @@ def build_export_bundle(db: Session, includes_files: bool) -> ExportBundle:
             lessons_learned=len(data.lessons_learned),
             risks=len(data.risks),
             checklist_items=len(data.checklist_items),
+            app_settings=len(data.app_settings),
         ),
     )
     return ExportBundle(manifest=manifest, data=data)
@@ -661,6 +675,7 @@ def _validate_bundle_integrity(
         lessons_learned=len(data.lessons_learned),
         risks=len(data.risks),
         checklist_items=len(data.checklist_items),
+        app_settings=len(data.app_settings),
     )
 
     return ImportValidationResult(
@@ -731,6 +746,7 @@ def execute_import_bytes(
             db.execute(delete(NoteVersion))
             db.execute(delete(Note))
             db.execute(delete(NoteFolder))
+            db.execute(delete(AppSetting))
             db.flush()
 
         # 1. Tasks (insert without parent_id first, then update parent_id via remap)
@@ -1067,6 +1083,22 @@ def execute_import_bytes(
                     created_at=chk.created_at or now,
                 )
             )
+
+        for setting_rec in data.app_settings:
+            now = utcnow()
+            existing_setting = db.get(AppSetting, setting_rec.key)
+            if existing_setting is None:
+                db.add(
+                    AppSetting(
+                        key=setting_rec.key,
+                        value=setting_rec.value,
+                        created_at=setting_rec.created_at or now,
+                        updated_at=setting_rec.updated_at or now,
+                    )
+                )
+            elif mode == "replace" or not existing_setting.value.strip():
+                existing_setting.value = setting_rec.value
+                existing_setting.updated_at = setting_rec.updated_at or now
 
         db.commit()
     except Exception:

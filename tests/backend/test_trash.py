@@ -200,7 +200,7 @@ def test_trash_deleted_at_preserved_across_json_backup_roundtrip(client: TestCli
     exported = client.get("/api/v1/export", params={"format": "json"})
     assert exported.status_code == 200
     bundle = exported.json()
-    assert bundle["manifest"]["format_version"] == "2.5"
+    assert bundle["manifest"]["format_version"] == "2.6"
     assert len(bundle["data"]["notes"]) == 1
     assert bundle["data"]["notes"][0]["deleted_at"] is not None
 

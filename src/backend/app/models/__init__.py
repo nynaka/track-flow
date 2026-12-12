@@ -9,6 +9,7 @@ from app.models.ledger import (
     Risk,
 )
 from app.models.note import Note, NoteFolder, NoteVersion
+from app.models.setting import AppSetting
 from app.models.task import Task
 from app.models.work_item import WorkItem
 
@@ -30,4 +31,5 @@ __all__ = [
     "LessonLearned",
     "Risk",
     "ChecklistItem",
+    "AppSetting",
 ]
