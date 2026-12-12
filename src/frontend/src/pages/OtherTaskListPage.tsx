@@ -2,6 +2,8 @@ import {
   Archive,
   ArchiveRestore,
   Calendar,
+  ChevronDown,
+  ChevronRight,
   Database,
   GripVertical,
   Plus,
@@ -22,9 +24,11 @@ import { PRIORITIES, getPriorityCardClass, getPriorityLabel } from "../utils/pri
 import {
   KANBAN_ALL_STATUSES,
   TASK_STATUSES,
+  buildKanbanTaskTree,
   getTaskStatusColumnAccentClass,
   getTaskStatusLabel,
   groupTasksByStatus,
+  type KanbanTaskTreeNode,
 } from "../utils/taskStatus";
 import { reorderList } from "../utils/wbs";
 
@@ -41,11 +45,21 @@ export function OtherTaskListPage() {
   const [updatingId, setUpdatingId] = useState<number | null>(null);
   const [activeContainer, setActiveContainer] = useState<ArchiveState>("active");
 
-  // Drag-and-drop state
+  // Drag-and-drop & hierarchy collapse state
   const [draggingTaskId, setDraggingTaskId] = useState<number | null>(null);
   const [dragOverStatus, setDragOverStatus] = useState<TaskStatus | null>(null);
   const [dragOverArchive, setDragOverArchive] = useState<"archive" | "deep_archive" | null>(null);
   const [dragOverTaskId, setDragOverTaskId] = useState<number | null>(null);
+  const [collapsedParentIds, setCollapsedParentIds] = useState<Set<number>>(new Set());
+
+  const toggleCollapseParent = (taskId: number) => {
+    setCollapsedParentIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(taskId)) next.delete(taskId);
+      else next.add(taskId);
+      return next;
+    });
+  };
 
   // Create modal
   const [showCreate, setShowCreate] = useState(false);
@@ -182,12 +196,14 @@ export function OtherTaskListPage() {
   };
 
   const handleDragStart = (e: React.DragEvent<HTMLElement>, taskId: number) => {
+    e.stopPropagation();
     setDraggingTaskId(taskId);
     e.dataTransfer.setData("text/plain", String(taskId));
     e.dataTransfer.effectAllowed = "move";
   };
 
-  const handleDragEnd = () => {
+  const handleDragEnd = (e?: React.DragEvent<HTMLElement>) => {
+    e?.stopPropagation();
     setDraggingTaskId(null);
     setDragOverStatus(null);
     setDragOverArchive(null);
@@ -392,6 +408,152 @@ export function OtherTaskListPage() {
     }
   };
 
+  const renderKanbanTaskNode = (
+    node: KanbanTaskTreeNode<TaskSummary>,
+    depth: number,
+  ) => {
+    const t = node.task;
+    const isDragging = draggingTaskId === t.id;
+    const isCardDropTarget = dragOverTaskId === t.id && draggingTaskId !== t.id;
+    const isCollapsed = collapsedParentIds.has(t.id);
+    const hasNestedChildren = node.children.length > 0;
+
+    return (
+      <article
+        key={t.id}
+        data-task-id={t.id}
+        data-depth={depth}
+        draggable={updatingId !== t.id}
+        onDragStart={(e) => handleDragStart(e, t.id)}
+        onDragOver={(e) => handleCardDragOver(e, t.id)}
+        onDragLeave={(e) => handleCardDragLeave(e, t.id)}
+        onDrop={(e) => void handleBoardCardDrop(e, t)}
+        onDragEnd={(e) => handleDragEnd(e)}
+        className={`group rounded-lg border ${depth > 0 ? "p-2.5 shadow-2xs" : "p-3 shadow-xs"} transition-all hover:shadow-sm cursor-grab active:cursor-grabbing ${getPriorityCardClass(t.priority)} ${
+          isDragging ? "opacity-50 ring-2 ring-blue-400" : ""
+        } ${isCardDropTarget ? "ring-2 ring-blue-500 border-t-4 border-t-blue-500" : ""}`}
+      >
+        <div className="flex items-start gap-1.5">
+          <GripVertical
+            className="mt-0.5 h-4 w-4 shrink-0 text-slate-300 group-hover:text-slate-500"
+            aria-hidden="true"
+          />
+          <div className="min-w-0 flex-1 space-y-1.5">
+            <Link
+              to={`/tasks/${t.id}`}
+              className="block text-sm font-semibold text-slate-900 hover:text-blue-700 hover:underline break-words"
+            >
+              {t.title}
+            </Link>
+
+            {depth === 0 && t.parent_id !== null && t.parent_title && (
+              <div className="flex flex-wrap items-center gap-1 text-xs text-slate-500">
+                <span>親:</span>
+                <Link
+                  to={`/tasks/${t.parent_id}`}
+                  className="truncate max-w-[140px] hover:text-blue-600 hover:underline"
+                >
+                  {t.parent_title}
+                </Link>
+                {t.parent_status && <TaskStatusBadge status={t.parent_status} />}
+              </div>
+            )}
+
+            <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
+              <span className="rounded bg-slate-100 px-1.5 py-0.5">
+                作業項目 {t.work_item_count}
+              </span>
+              {t.planned_start_date && t.planned_end_date && (
+                <span className="inline-flex items-center gap-1">
+                  <Calendar className="h-3 w-3" aria-hidden="true" />
+                  {t.planned_start_date}〜{t.planned_end_date}
+                </span>
+              )}
+            </div>
+          </div>
+        </div>
+
+        <div className="mt-3 flex flex-wrap items-center justify-between gap-1.5 border-t border-slate-200/70 pt-2">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <TaskStatusSelect
+              value={t.status}
+              disabled={updatingId === t.id}
+              ariaLabel={`${t.title} のステータス`}
+              onChange={(nextStatus) => void handleStatusChange(t, nextStatus)}
+            />
+            <PrioritySelect
+              value={t.priority}
+              disabled={updatingId === t.id}
+              ariaLabel={`${t.title} の優先度`}
+              onChange={(nextPriority) => void handlePriorityChange(t, nextPriority)}
+            />
+          </div>
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              disabled={updatingId === t.id}
+              onClick={() => void handleArchiveStateChange(t, "archive")}
+              aria-label={`${t.title} を Archive へ格納`}
+              title="Archive へ格納（復活候補）"
+              className="inline-flex items-center gap-1 rounded border border-amber-200 bg-amber-50/80 px-1.5 py-0.5 text-[11px] font-medium text-amber-800 hover:bg-amber-100 disabled:opacity-50"
+            >
+              <Archive className="h-3 w-3" aria-hidden="true" />
+              Archive
+            </button>
+            <button
+              type="button"
+              disabled={updatingId === t.id}
+              onClick={() => void handleArchiveStateChange(t, "deep_archive")}
+              aria-label={`${t.title} を Deep Archive へ格納`}
+              title="Deep Archive へ格納（検索用保管）"
+              className="inline-flex items-center gap-1 rounded border border-slate-300 bg-slate-100 px-1.5 py-0.5 text-[11px] font-medium text-slate-700 hover:bg-slate-200 disabled:opacity-50"
+            >
+              <Database className="h-3 w-3" aria-hidden="true" />
+              Deep
+            </button>
+          </div>
+        </div>
+
+        {t.status === "in_progress" && (
+          <div className="mt-1.5 text-right">
+            <Link to="/" className="text-xs font-medium text-blue-600 hover:underline">
+              WBS 表示 →
+            </Link>
+          </div>
+        )}
+
+        {hasNestedChildren && (
+          <div
+            data-children-of={t.id}
+            className="mt-2.5 space-y-2 rounded-lg border border-slate-200/90 bg-slate-50/80 p-2"
+          >
+            <button
+              type="button"
+              onClick={() => toggleCollapseParent(t.id)}
+              aria-expanded={!isCollapsed}
+              aria-label={
+                isCollapsed ? `${t.title} の子タスクを展開` : `${t.title} の子タスクを折りたたむ`
+              }
+              className="flex w-full items-center gap-1 text-[11px] font-semibold text-slate-600 hover:text-slate-900"
+            >
+              {isCollapsed ? (
+                <ChevronRight className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              ) : (
+                <ChevronDown className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              )}
+              <span>子タスク ({node.descendantCount})</span>
+            </button>
+            {!isCollapsed && (
+              <div className="space-y-2 border-l-2 border-blue-200 pl-2">
+                {node.children.map((childNode) => renderKanbanTaskNode(childNode, depth + 1))}
+              </div>
+            )}
+          </div>
+        )}
+      </article>
+    );
+  };
+
   return (
     <div className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -586,115 +748,7 @@ export function OtherTaskListPage() {
                       ここにドロップまたは「+」で追加
                     </div>
                   ) : (
-                    colTasks.map((t) => {
-                      const isDragging = draggingTaskId === t.id;
-                      const isCardDropTarget = dragOverTaskId === t.id && draggingTaskId !== t.id;
-                      return (
-                        <article
-                          key={t.id}
-                          draggable={updatingId !== t.id}
-                          onDragStart={(e) => handleDragStart(e, t.id)}
-                          onDragOver={(e) => handleCardDragOver(e, t.id)}
-                          onDragLeave={(e) => handleCardDragLeave(e, t.id)}
-                          onDrop={(e) => void handleBoardCardDrop(e, t)}
-                          onDragEnd={handleDragEnd}
-                          className={`group rounded-lg border p-3 shadow-xs transition-all hover:shadow-sm cursor-grab active:cursor-grabbing ${getPriorityCardClass(t.priority)} ${
-                            isDragging ? "opacity-50 ring-2 ring-blue-400" : ""
-                          } ${isCardDropTarget ? "ring-2 ring-blue-500 border-t-4 border-t-blue-500" : ""}`}
-                        >
-                          <div className="flex items-start gap-1.5">
-                            <GripVertical
-                              className="mt-0.5 h-4 w-4 shrink-0 text-slate-300 group-hover:text-slate-500"
-                              aria-hidden="true"
-                            />
-                            <div className="min-w-0 flex-1 space-y-1.5">
-                              <Link
-                                to={`/tasks/${t.id}`}
-                                className="block text-sm font-semibold text-slate-900 hover:text-blue-700 hover:underline break-words"
-                              >
-                                {t.title}
-                              </Link>
-
-                              {t.parent_id !== null && t.parent_title && (
-                                <div className="flex flex-wrap items-center gap-1 text-xs text-slate-500">
-                                  <span>親:</span>
-                                  <Link
-                                    to={`/tasks/${t.parent_id}`}
-                                    className="truncate max-w-[140px] hover:text-blue-600 hover:underline"
-                                  >
-                                    {t.parent_title}
-                                  </Link>
-                                  {t.parent_status && <TaskStatusBadge status={t.parent_status} />}
-                                </div>
-                              )}
-
-                              <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
-                                <span className="rounded bg-slate-100 px-1.5 py-0.5">
-                                  作業項目 {t.work_item_count}
-                                </span>
-                                {t.planned_start_date && t.planned_end_date && (
-                                  <span className="inline-flex items-center gap-1">
-                                    <Calendar className="h-3 w-3" aria-hidden="true" />
-                                    {t.planned_start_date}〜{t.planned_end_date}
-                                  </span>
-                                )}
-                              </div>
-                            </div>
-                          </div>
-
-                          <div className="mt-3 flex flex-wrap items-center justify-between gap-1.5 border-t border-slate-200/70 pt-2">
-                            <div className="flex flex-wrap items-center gap-1.5">
-                              <TaskStatusSelect
-                                value={t.status}
-                                disabled={updatingId === t.id}
-                                ariaLabel={`${t.title} のステータス`}
-                                onChange={(nextStatus) => void handleStatusChange(t, nextStatus)}
-                              />
-                              <PrioritySelect
-                                value={t.priority}
-                                disabled={updatingId === t.id}
-                                ariaLabel={`${t.title} の優先度`}
-                                onChange={(nextPriority) => void handlePriorityChange(t, nextPriority)}
-                              />
-                            </div>
-                            <div className="flex items-center gap-1">
-                              <button
-                                type="button"
-                                disabled={updatingId === t.id}
-                                onClick={() => void handleArchiveStateChange(t, "archive")}
-                                aria-label={`${t.title} を Archive へ格納`}
-                                title="Archive へ格納（復活候補）"
-                                className="inline-flex items-center gap-1 rounded border border-amber-200 bg-amber-50/80 px-1.5 py-0.5 text-[11px] font-medium text-amber-800 hover:bg-amber-100 disabled:opacity-50"
-                              >
-                                <Archive className="h-3 w-3" aria-hidden="true" />
-                                Archive
-                              </button>
-                              <button
-                                type="button"
-                                disabled={updatingId === t.id}
-                                onClick={() => void handleArchiveStateChange(t, "deep_archive")}
-                                aria-label={`${t.title} を Deep Archive へ格納`}
-                                title="Deep Archive へ格納（検索用保管）"
-                                className="inline-flex items-center gap-1 rounded border border-slate-300 bg-slate-100 px-1.5 py-0.5 text-[11px] font-medium text-slate-700 hover:bg-slate-200 disabled:opacity-50"
-                              >
-                                <Database className="h-3 w-3" aria-hidden="true" />
-                                Deep
-                              </button>
-                            </div>
-                          </div>
-                          {t.status === "in_progress" && (
-                            <div className="mt-1.5 text-right">
-                              <Link
-                                to="/"
-                                className="text-xs font-medium text-blue-600 hover:underline"
-                              >
-                                WBS 表示 →
-                              </Link>
-                            </div>
-                          )}
-                        </article>
-                      );
-                    })
+                    buildKanbanTaskTree(colTasks).map((node) => renderKanbanTaskNode(node, 0))
                   )}
                 </div>
               </section>

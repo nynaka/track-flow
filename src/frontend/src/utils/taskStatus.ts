@@ -116,3 +116,63 @@ export function filterTasksByStatusTab<T extends { status: TaskStatus }>(
   }
   return tasks.filter((t) => t.status === tab);
 }
+
+export interface KanbanTaskTreeNode<T extends { id: number; parent_id: number | null }> {
+  task: T;
+  children: KanbanTaskTreeNode<T>[];
+  descendantCount: number;
+}
+
+/**
+ * Builds a recursive parent -> child -> grandchild tree for tasks within the same Kanban column,
+ * preserving the input order. Tasks whose parent is not present in the column remain at root level.
+ */
+export function buildKanbanTaskTree<T extends { id: number; parent_id: number | null }>(
+  columnTasks: readonly T[],
+): KanbanTaskTreeNode<T>[] {
+  const nodeMap = new Map<number, KanbanTaskTreeNode<T>>();
+  for (const task of columnTasks) {
+    nodeMap.set(task.id, { task, children: [], descendantCount: 0 });
+  }
+
+  const wouldCreateCycle = (childId: number, parentId: number): boolean => {
+    let cursor: number | null = parentId;
+    const seen = new Set<number>([childId]);
+    while (cursor !== null) {
+      if (seen.has(cursor)) return true;
+      seen.add(cursor);
+      const parentNode = nodeMap.get(cursor);
+      cursor = parentNode ? parentNode.task.parent_id : null;
+    }
+    return false;
+  };
+
+  const roots: KanbanTaskTreeNode<T>[] = [];
+  for (const task of columnTasks) {
+    const node = nodeMap.get(task.id)!;
+    if (
+      task.parent_id !== null &&
+      nodeMap.has(task.parent_id) &&
+      !wouldCreateCycle(task.id, task.parent_id)
+    ) {
+      nodeMap.get(task.parent_id)!.children.push(node);
+    } else {
+      roots.push(node);
+    }
+  }
+
+  const computeDescendantCount = (node: KanbanTaskTreeNode<T>): number => {
+    let total = 0;
+    for (const child of node.children) {
+      total += 1 + computeDescendantCount(child);
+    }
+    node.descendantCount = total;
+    return total;
+  };
+
+  for (const root of roots) {
+    computeDescendantCount(root);
+  }
+
+  return roots;
+}
