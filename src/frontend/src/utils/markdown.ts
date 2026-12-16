@@ -366,3 +366,11 @@ export function renderMarkdownWithToc(markdown: string): RenderedMarkdownWithToc
 export function renderMarkdownToSafeHtml(markdown: string): string {
   return renderMarkdownWithToc(markdown).html;
 }
+
+export function hasMarkdownHeadings(markdown: string): boolean {
+  return renderMarkdownWithToc(markdown).toc.length > 0;
+}
+
+export function resolveEffectiveShowToc(tocPreference: boolean, hasHeadings: boolean): boolean {
+  return hasHeadings && tocPreference;
+}

@@ -39,6 +39,7 @@ import type {
   TrashedNoteFolder,
 } from "../types/api";
 import { formatJstDateTime } from "../utils/datetime";
+import { hasMarkdownHeadings, resolveEffectiveShowToc } from "../utils/markdown";
 import {
   TRASH_RETENTION_DAYS,
   formatTrashDateTime,
@@ -145,6 +146,11 @@ export function NotesPage() {
   const [showHistoryModal, setShowHistoryModal] = useState(false);
   const [activeHelpTab, setActiveHelpTab] = useState<MarkdownHelpTab | null>(null);
   const [showToc, setShowToc] = useState(true);
+  const hasTocHeadings = useMemo(
+    () => hasMarkdownHeadings(selectedNote?.content ?? ""),
+    [selectedNote?.content],
+  );
+  const effectiveShowToc = resolveEffectiveShowToc(showToc, hasTocHeadings);
 
   // Trash tab state
   const [activeTab, setActiveTab] = useState<"notes" | "trash">("notes");
@@ -1818,10 +1824,18 @@ export function NotesPage() {
                     </button>
                     <button
                       type="button"
-                      aria-pressed={showToc}
+                      disabled={!hasTocHeadings}
+                      aria-pressed={effectiveShowToc}
                       onClick={() => setShowToc((prev) => !prev)}
-                      className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors ${
-                        showToc
+                      title={
+                        hasTocHeadings
+                          ? effectiveShowToc
+                            ? "目次を非表示にする"
+                            : "目次を表示する"
+                          : "見出しがないため目次は自動でオフになっています"
+                      }
+                      className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
+                        effectiveShowToc
                           ? "border-blue-300 bg-blue-50 text-blue-700"
                           : "border-slate-300 bg-white text-slate-700 hover:bg-slate-50"
                       }`}
@@ -1879,7 +1893,7 @@ export function NotesPage() {
               <div className="flex-1">
                 <MarkdownView
                   content={selectedNote.content}
-                  showToc={showToc}
+                  showToc={effectiveShowToc}
                   emptyMessage="ノートの内容はまだ記述されていません。「編集」から記述できます。"
                 />
               </div>

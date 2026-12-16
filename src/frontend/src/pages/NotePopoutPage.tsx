@@ -18,6 +18,7 @@ import { MarkdownView } from "../components/MarkdownView";
 import { NoteVersionHistoryModal } from "../components/NoteVersionHistoryModal";
 import type { NoteDetail, NoteTreeResponse } from "../types/api";
 import { formatJstDateTime } from "../utils/datetime";
+import { hasMarkdownHeadings, resolveEffectiveShowToc } from "../utils/markdown";
 import { broadcastNoteUpdated } from "../utils/notePopout";
 import { buildNoteTree, type NoteFolderTreeNode } from "../utils/noteTree";
 
@@ -50,6 +51,11 @@ export function NotePopoutPage() {
   const [saving, setSaving] = useState(false);
 
   const [showToc, setShowToc] = useState(true);
+  const hasTocHeadings = useMemo(
+    () => hasMarkdownHeadings(note?.content ?? ""),
+    [note?.content],
+  );
+  const effectiveShowToc = resolveEffectiveShowToc(showToc, hasTocHeadings);
   const [activeHelpTab, setActiveHelpTab] = useState<MarkdownHelpTab | null>(null);
   const [showHistoryModal, setShowHistoryModal] = useState(false);
 
@@ -173,10 +179,18 @@ export function NotePopoutPage() {
               <>
                 <button
                   type="button"
-                  aria-pressed={showToc}
+                  disabled={!hasTocHeadings}
+                  aria-pressed={effectiveShowToc}
                   onClick={() => setShowToc((prev) => !prev)}
-                  className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors ${
-                    showToc
+                  title={
+                    hasTocHeadings
+                      ? effectiveShowToc
+                        ? "目次を非表示にする"
+                        : "目次を表示する"
+                      : "見出しがないため目次は自動でオフになっています"
+                  }
+                  className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
+                    effectiveShowToc
                       ? "border-blue-300 bg-blue-50 text-blue-700"
                       : "border-slate-300 bg-white text-slate-700 hover:bg-slate-50"
                   }`}
@@ -360,7 +374,7 @@ export function NotePopoutPage() {
           <article className="flex-1 rounded-xl border border-slate-200 bg-white p-6 shadow-xs sm:p-8">
             <MarkdownView
               content={note.content}
-              showToc={showToc}
+              showToc={effectiveShowToc}
               emptyMessage="ノートの内容はまだ記述されていません。「編集」から記述できます。"
             />
           </article>

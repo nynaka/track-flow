@@ -3,7 +3,11 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MarkdownView } from "../../src/frontend/src/components/MarkdownView";
-import { renderMarkdownWithToc } from "../../src/frontend/src/utils/markdown";
+import {
+  hasMarkdownHeadings,
+  renderMarkdownWithToc,
+  resolveEffectiveShowToc,
+} from "../../src/frontend/src/utils/markdown";
 import { buildNotePopoutUrl, openNotePopout } from "../../src/frontend/src/utils/notePopout";
 
 describe("renderMarkdownWithToc", () => {
@@ -38,6 +42,22 @@ describe("renderMarkdownWithToc", () => {
     const { html, toc } = renderMarkdownWithToc("普通の段落テキストのみです。");
     expect(toc).toEqual([]);
     expect(html).toContain("普通の段落テキストのみです。");
+  });
+
+  it("detects whether markdown has headings and ignores hashes inside code blocks", () => {
+    expect(hasMarkdownHeadings("")).toBe(false);
+    expect(hasMarkdownHeadings("本文のみで、見出しはありません。")).toBe(false);
+    expect(hasMarkdownHeadings("```python\n# これはコメントで見出しではない\nprint(1)\n```")).toBe(
+      false,
+    );
+    expect(hasMarkdownHeadings("## セクション見出し\n本文")).toBe(true);
+  });
+
+  it("auto-disables effective TOC when headings are absent and restores preference when present", () => {
+    expect(resolveEffectiveShowToc(true, false)).toBe(false);
+    expect(resolveEffectiveShowToc(false, false)).toBe(false);
+    expect(resolveEffectiveShowToc(true, true)).toBe(true);
+    expect(resolveEffectiveShowToc(false, true)).toBe(false);
   });
 });
 
