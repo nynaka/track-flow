@@ -13,7 +13,13 @@ from sqlalchemy.orm import Session
 from app.core.config import Settings
 from app.core.exceptions import AppError
 from app.models.comment import TaskComment, WorkItemComment
-from app.models.file import FileFolder, StoredFile, TaskAttachment, WorkItemAttachment
+from app.models.file import (
+    FileFolder,
+    StoredFile,
+    StoredFileVersion,
+    TaskAttachment,
+    WorkItemAttachment,
+)
 from app.models.ledger import (
     ChecklistItem,
     ChecklistPhase,
@@ -51,6 +57,7 @@ from app.schemas.transfer import (
     ExportRetrospectiveRecord,
     ExportRiskRecord,
     ExportStoredFileRecord,
+    ExportStoredFileVersionRecord,
     ExportTaskAttachmentRecord,
     ExportTaskCommentRecord,
     ExportTaskRecord,
@@ -61,7 +68,7 @@ from app.schemas.transfer import (
 )
 from app.services.file_service import compute_relative_storage_path, sanitize_filename
 
-SUPPORTED_FORMAT_VERSION = "2.6"
+SUPPORTED_FORMAT_VERSION = "2.7"
 ACCEPTED_FORMAT_VERSIONS = {
     "1.0",
     "1.1",
@@ -80,6 +87,7 @@ ACCEPTED_FORMAT_VERSIONS = {
     "2.4",
     "2.5",
     "2.6",
+    "2.7",
 }
 
 
@@ -90,6 +98,9 @@ def build_export_bundle(db: Session, includes_files: bool) -> ExportBundle:
     work_item_comments = db.scalars(select(WorkItemComment).order_by(WorkItemComment.id)).all()
     file_folders = db.scalars(select(FileFolder).order_by(FileFolder.id)).all()
     stored_files = db.scalars(select(StoredFile).order_by(StoredFile.id)).all()
+    stored_file_versions = db.scalars(
+        select(StoredFileVersion).order_by(StoredFileVersion.id)
+    ).all()
     attachments = db.scalars(select(WorkItemAttachment).order_by(WorkItemAttachment.id)).all()
     task_attachments = db.scalars(select(TaskAttachment).order_by(TaskAttachment.id)).all()
     note_folders = db.scalars(select(NoteFolder).order_by(NoteFolder.id)).all()
@@ -187,6 +198,20 @@ def build_export_bundle(db: Session, includes_files: bool) -> ExportBundle:
                 created_at=f.created_at,
             )
             for f in stored_files
+        ],
+        stored_file_versions=[
+            ExportStoredFileVersionRecord(
+                id=fv.id,
+                file_id=fv.file_id,
+                version_number=fv.version_number,
+                sha256_hash=fv.sha256_hash,
+                original_filename=fv.original_filename,
+                description=fv.description,
+                content_type=fv.content_type,
+                file_size=fv.file_size,
+                created_at=fv.created_at,
+            )
+            for fv in stored_file_versions
         ],
         work_item_attachments=[
             ExportAttachmentRecord(
@@ -359,6 +384,7 @@ def build_export_bundle(db: Session, includes_files: bool) -> ExportBundle:
             work_item_comments=len(data.work_item_comments),
             file_folders=len(data.file_folders),
             stored_files=len(data.stored_files),
+            stored_file_versions=len(data.stored_file_versions),
             work_item_attachments=len(data.work_item_attachments),
             task_attachments=len(data.task_attachments),
             note_folders=len(data.note_folders),
@@ -382,11 +408,23 @@ def build_export_zip(db: Session, settings: Settings) -> bytes:
     with zipfile.ZipFile(buf, mode="w", compression=zipfile.ZIP_DEFLATED) as zf:
         zf.writestr("manifest.json", bundle.manifest.model_dump_json(indent=2))
         zf.writestr("data.json", bundle.data.model_dump_json(indent=2))
+        written_hashes: set[str] = set()
         for sf in bundle.data.stored_files:
+            if sf.sha256_hash in written_hashes:
+                continue
             rel_path = compute_relative_storage_path(sf.sha256_hash)
             phys_path = settings.upload_dir / rel_path
             if phys_path.is_file():
                 zf.write(phys_path, arcname=f"files/{sf.sha256_hash}")
+                written_hashes.add(sf.sha256_hash)
+        for fv in bundle.data.stored_file_versions:
+            if fv.sha256_hash in written_hashes:
+                continue
+            rel_path = compute_relative_storage_path(fv.sha256_hash)
+            phys_path = settings.upload_dir / rel_path
+            if phys_path.is_file():
+                zf.write(phys_path, arcname=f"files/{fv.sha256_hash}")
+                written_hashes.add(fv.sha256_hash)
     return buf.getvalue()
 
 
@@ -564,7 +602,9 @@ def _validate_bundle_integrity(
             parent_ff = file_folder_map.get(curr_ff)
             curr_ff = parent_ff.parent_id if parent_ff else None
 
-    existing_hashes = set(db.scalars(select(StoredFile.sha256_hash)).all())
+    existing_hashes = set(db.scalars(select(StoredFile.sha256_hash)).all()) | set(
+        db.scalars(select(StoredFileVersion.sha256_hash)).all()
+    )
     duplicate_files_count = 0
 
     for sf in data.stored_files:
@@ -582,6 +622,21 @@ def _validate_bundle_integrity(
             warnings.append(
                 f"ファイル実体が含まれていません（メタデータのみ）: {sf.original_filename}"
             )
+
+    for fv in data.stored_file_versions:
+        if fv.file_id not in file_map:
+            errors.append(
+                f"ファイルバージョン {fv.id} の参照元ファイル {fv.file_id} が存在しません。"
+            )
+        if fv.sha256_hash in file_blobs:
+            actual_hash = hashlib.sha256(file_blobs[fv.sha256_hash]).hexdigest()
+            if actual_hash != fv.sha256_hash:
+                errors.append(
+                    f"ファイルバージョン {fv.original_filename} (v{fv.version_number}) の"
+                    "SHA-256ハッシュが一致しません。"
+                )
+        elif bundle.manifest.includes_files:
+            errors.append(f"ZIP内に過去バージョンファイル実体が不足しています: {fv.sha256_hash}")
 
     # Note folders cycle & reference checks
     folder_map = {nf.id: nf for nf in data.note_folders}
@@ -665,6 +720,7 @@ def _validate_bundle_integrity(
         work_item_comments=len(data.work_item_comments),
         file_folders=len(data.file_folders),
         stored_files=len(data.stored_files),
+        stored_file_versions=len(data.stored_file_versions),
         work_item_attachments=len(data.work_item_attachments),
         task_attachments=len(data.task_attachments),
         note_folders=len(data.note_folders),
@@ -724,10 +780,25 @@ def execute_import_bytes(
     try:
         if mode == "replace":
             existing_stored = db.scalars(select(StoredFile)).all()
-            incoming_hashes = {sf.sha256_hash for sf in data.stored_files}
+            existing_versions = db.scalars(select(StoredFileVersion)).all()
+            incoming_hashes = {sf.sha256_hash for sf in data.stored_files} | {
+                fv.sha256_hash for fv in data.stored_file_versions
+            }
+            seen_old_paths: set[str] = set()
             for sf_old in existing_stored:
-                if sf_old.sha256_hash not in incoming_hashes:
+                if (
+                    sf_old.sha256_hash not in incoming_hashes
+                    and sf_old.stored_path not in seen_old_paths
+                ):
+                    seen_old_paths.add(sf_old.stored_path)
                     old_orphan_paths.append(settings.upload_dir / sf_old.stored_path)
+            for fv_old in existing_versions:
+                if (
+                    fv_old.sha256_hash not in incoming_hashes
+                    and fv_old.stored_path not in seen_old_paths
+                ):
+                    seen_old_paths.add(fv_old.stored_path)
+                    old_orphan_paths.append(settings.upload_dir / fv_old.stored_path)
 
             db.execute(delete(RetrospectiveAction))
             db.execute(delete(RetrospectiveCommentCheck))
@@ -741,6 +812,7 @@ def execute_import_bytes(
             db.execute(delete(TaskComment))
             db.execute(delete(WorkItem))
             db.execute(delete(Task))
+            db.execute(delete(StoredFileVersion))
             db.execute(delete(StoredFile))
             db.execute(delete(FileFolder))
             db.execute(delete(NoteVersion))
@@ -848,9 +920,10 @@ def execute_import_bytes(
                 new_file_folders[ff.id].parent_id = ff_id_map[ff.parent_id]
         db.flush()
 
-        # Stored files (deduplicate by sha256_hash, never overwrite existing disk file)
+        # Stored files (deduplicate by sha256_hash when not versioned, never overwrite disk)
         file_id_map: dict[int, int] = {}
         existing_by_hash = {sf.sha256_hash: sf for sf in db.scalars(select(StoredFile)).all()}
+        imported_new_file_ids: set[int] = set()
         for sf in data.stored_files:
             if sf.sha256_hash in existing_by_hash:
                 file_id_map[sf.id] = existing_by_hash[sf.sha256_hash].id
@@ -879,6 +952,30 @@ def execute_import_bytes(
             db.flush()
             existing_by_hash[sf.sha256_hash] = model_sf
             file_id_map[sf.id] = model_sf.id
+            imported_new_file_ids.add(sf.id)
+
+        for fv in data.stored_file_versions:
+            if fv.file_id not in imported_new_file_ids:
+                continue
+            rel_path = compute_relative_storage_path(fv.sha256_hash)
+            phys_path = settings.upload_dir / rel_path
+            if fv.sha256_hash in file_blobs and not phys_path.exists():
+                phys_path.parent.mkdir(parents=True, exist_ok=True)
+                phys_path.write_bytes(file_blobs[fv.sha256_hash])
+                newly_written_paths.append(phys_path)
+            db.add(
+                StoredFileVersion(
+                    file_id=file_id_map[fv.file_id],
+                    version_number=fv.version_number,
+                    sha256_hash=fv.sha256_hash,
+                    stored_path=rel_path,
+                    original_filename=sanitize_filename(fv.original_filename),
+                    description=fv.description,
+                    content_type=fv.content_type,
+                    file_size=fv.file_size,
+                    created_at=fv.created_at or utcnow(),
+                )
+            )
 
         # 5. Attachments
         for a in data.work_item_attachments:

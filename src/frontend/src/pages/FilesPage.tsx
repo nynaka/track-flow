@@ -11,6 +11,7 @@ import {
   FolderOpen,
   FolderPlus,
   GripVertical,
+  History,
   Pencil,
   RotateCcw,
   Search,
@@ -21,6 +22,7 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { api, ApiError } from "../api/client";
+import { FileVersionHistoryModal } from "../components/FileVersionHistoryModal";
 import { MarkdownEditor } from "../components/MarkdownEditor";
 import { MarkdownView } from "../components/MarkdownView";
 import type {
@@ -168,6 +170,7 @@ export function FilesPage() {
 
   // Detail modal state
   const [selectedDetail, setSelectedDetail] = useState<StoredFileDetail | null>(null);
+  const [versionHistoryFile, setVersionHistoryFile] = useState<StoredFile | null>(null);
   const [loadingDetail, setLoadingDetail] = useState(false);
   const [editDesc, setEditDesc] = useState("");
   const [editFolderId, setEditFolderId] = useState<string>("");
@@ -353,9 +356,11 @@ export function FilesPage() {
       setUploadFileInput(null);
       setUploadDescInput("");
       setNotice(
-        uploaded.deduplicated
-          ? `「${uploaded.original_filename}」は同一内容のファイルが既に登録されていたため再利用しました。`
-          : `ファイル「${uploaded.original_filename}」をアップロードしました。`,
+        uploaded.new_version_created
+          ? `「${uploaded.original_filename}」の新バージョン（v${uploaded.current_version ?? 2}）をアップロードしました（旧バージョンは履歴に保存されました）。`
+          : uploaded.deduplicated
+            ? `「${uploaded.original_filename}」は同一内容のファイルが既に登録されていたため再利用しました。`
+            : `ファイル「${uploaded.original_filename}」をアップロードしました。`,
       );
       await Promise.all([loadFilesAndFolders(), loadTrash()]);
     } catch (err) {
@@ -1873,6 +1878,20 @@ export function FilesPage() {
                                     />
                                   )}
                                 </button>
+                                {(f.version_count ?? 0) > 0 && (
+                                  <button
+                                    type="button"
+                                    onClick={() => setVersionHistoryFile(f)}
+                                    title="過去バージョンと差分を確認"
+                                    className="ml-1.5 inline-flex items-center gap-1 rounded-full bg-indigo-50 px-2 py-0.5 text-[11px] font-semibold text-indigo-700 hover:bg-indigo-100"
+                                  >
+                                    <History className="h-3 w-3" aria-hidden="true" />
+                                    <span>
+                                      v{f.current_version ?? (f.version_count ?? 0) + 1}（履歴{" "}
+                                      {f.version_count}）
+                                    </span>
+                                  </button>
+                                )}
                                 {fileAncestors.length > 0 && (
                                   <div className="mt-0.5 inline-flex items-center gap-1 rounded bg-amber-50 px-1.5 py-0.5 text-[11px] text-amber-800 ml-1.5">
                                     <Folder className="h-3 w-3 text-amber-500" aria-hidden="true" />
@@ -2149,6 +2168,9 @@ export function FilesPage() {
                     選択中: {uploadFileInput.name} ({(uploadFileInput.size / 1024).toFixed(1)} KB)
                   </p>
                 )}
+                <p className="mt-1 text-[11px] text-slate-400">
+                  ※ 同じフォルダに同一ファイル名の別内容ファイルがある場合、旧ファイルは過去バージョンとして履歴に保存され、新規ファイルが最新版になります。
+                </p>
               </div>
               <div>
                 <label className="block text-xs font-semibold text-slate-600 mb-1">
@@ -2222,8 +2244,9 @@ export function FilesPage() {
                 </h2>
                 {selectedDetail && (
                   <p className="mt-0.5 text-xs text-slate-500">
-                    {selectedDetail.content_type} ・ {(selectedDetail.file_size / 1024).toFixed(1)}{" "}
-                    KB ・ アップロード: {formatJstDateTime(selectedDetail.created_at)}
+                    v{selectedDetail.current_version ?? 1} ・ {selectedDetail.content_type} ・{" "}
+                    {(selectedDetail.file_size / 1024).toFixed(1)} KB ・ アップロード:{" "}
+                    {formatJstDateTime(selectedDetail.created_at)}
                   </p>
                 )}
               </div>
@@ -2255,16 +2278,31 @@ export function FilesPage() {
                       <Copy className="h-3.5 w-3.5" />
                     </button>
                   </div>
-                  <a
-                    href={api.getFileDownloadUrl(
-                      selectedDetail.id,
-                      selectedDetail.original_filename,
-                    )}
-                    className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-blue-700"
-                  >
-                    <Download className="h-3.5 w-3.5" />
-                    ダウンロード
-                  </a>
+                  <div className="flex shrink-0 items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setVersionHistoryFile(selectedDetail)}
+                      className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100"
+                    >
+                      <History className="h-3.5 w-3.5" aria-hidden="true" />
+                      履歴・差分
+                      {(selectedDetail.version_count ?? 0) > 0 && (
+                        <span className="rounded-full bg-indigo-100 px-1.5 py-0.5 text-[10px] font-bold text-indigo-800">
+                          {selectedDetail.version_count}
+                        </span>
+                      )}
+                    </button>
+                    <a
+                      href={api.getFileDownloadUrl(
+                        selectedDetail.id,
+                        selectedDetail.original_filename,
+                      )}
+                      className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-blue-700"
+                    >
+                      <Download className="h-3.5 w-3.5" />
+                      ダウンロード
+                    </a>
+                  </div>
                 </div>
 
                 {/* Folder & Description Editor */}
@@ -2694,6 +2732,23 @@ export function FilesPage() {
             </div>
           </div>
         </div>
+      )}
+      {versionHistoryFile && (
+        <FileVersionHistoryModal
+          file={versionHistoryFile}
+          onClose={() => setVersionHistoryFile(null)}
+          onRestored={async (restored, versionNumber) => {
+            if (selectedDetail?.id === restored.id) {
+              setSelectedDetail(restored);
+              setEditDesc(restored.description);
+              setEditFolderId(restored.folder_id === null ? "" : String(restored.folder_id));
+            }
+            setNotice(
+              `「${restored.original_filename}」を v${versionNumber} の内容に復元しました（最新版: v${restored.current_version ?? 1}）。`,
+            );
+            await loadFilesAndFolders();
+          }}
+        />
       )}
     </div>
   );

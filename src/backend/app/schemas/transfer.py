@@ -101,6 +101,18 @@ class ExportStoredFileRecord(BaseModel):
     created_at: datetime | None = None
 
 
+class ExportStoredFileVersionRecord(BaseModel):
+    id: int
+    file_id: int
+    version_number: int = Field(ge=1)
+    sha256_hash: str = Field(min_length=64, max_length=64)
+    original_filename: str = Field(min_length=1, max_length=255)
+    description: str = ""
+    content_type: str = "application/octet-stream"
+    file_size: int = Field(ge=0)
+    created_at: datetime | None = None
+
+
 class ExportAttachmentRecord(BaseModel):
     id: int
     work_item_id: int
@@ -243,6 +255,7 @@ class ExportCounts(BaseModel):
     work_item_comments: int = 0
     file_folders: int = 0
     stored_files: int = 0
+    stored_file_versions: int = 0
     work_item_attachments: int = 0
     task_attachments: int = 0
     note_folders: int = 0
@@ -258,7 +271,7 @@ class ExportCounts(BaseModel):
 
 
 class ExportManifest(BaseModel):
-    format_version: str = "2.6"
+    format_version: str = "2.7"
     app: str = "track-flow"
     exported_at: datetime | None = None
     includes_files: bool = False
@@ -272,6 +285,7 @@ class ExportData(BaseModel):
     work_item_comments: list[ExportWorkItemCommentRecord] = []
     file_folders: list[ExportFileFolderRecord] = []
     stored_files: list[ExportStoredFileRecord] = []
+    stored_file_versions: list[ExportStoredFileVersionRecord] = []
     work_item_attachments: list[ExportAttachmentRecord] = []
     task_attachments: list[ExportTaskAttachmentRecord] = []
     note_folders: list[ExportNoteFolderRecord] = []

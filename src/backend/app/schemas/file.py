@@ -103,6 +103,9 @@ class StoredFileRead(BaseModel):
     content_type: str
     file_size: int
     reference_count: int
+    version_count: int = 0
+    current_version: int = 1
+    is_text: bool = False
     created_at: datetime
 
 
@@ -118,6 +121,30 @@ class StoredFileDetail(StoredFileRead):
 
 class StoredFileUploadRead(StoredFileDetail):
     deduplicated: bool = False
+    new_version_created: bool = False
+
+
+class FileVersionRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    file_id: int
+    version_number: int
+    sha256_hash: str
+    original_filename: str
+    description: str = ""
+    content_type: str
+    file_size: int
+    is_text: bool = False
+    created_at: datetime
+
+
+class FileTextContentRead(BaseModel):
+    is_text: bool
+    content: str | None = None
+    reason: str | None = None
+    file_size: int
+    content_type: str
 
 
 class OrphanCleanupResult(BaseModel):

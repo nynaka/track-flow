@@ -7,6 +7,8 @@ import type {
   CommentSourceType,
   CommentTag,
   FileFolder,
+  FileTextContent,
+  FileVersion,
   ImportResult,
   ImportValidationResult,
   LessonCategory,
@@ -434,6 +436,23 @@ export const api = {
   getFileDownloadUrl(fileId: number, filename?: string): string {
     const qs = filename ? `?filename=${encodeURIComponent(filename)}` : "";
     return `${API_BASE}/files/${fileId}/download${qs}`;
+  },
+  listFileVersions(fileId: number): Promise<FileVersion[]> {
+    return request<FileVersion[]>(`/files/${fileId}/versions`);
+  },
+  getFileText(fileId: number): Promise<FileTextContent> {
+    return request<FileTextContent>(`/files/${fileId}/text`);
+  },
+  getFileVersionText(fileId: number, versionId: number): Promise<FileTextContent> {
+    return request<FileTextContent>(`/files/${fileId}/versions/${versionId}/text`);
+  },
+  getFileVersionDownloadUrl(fileId: number, versionId: number): string {
+    return `${API_BASE}/files/${fileId}/versions/${versionId}/download`;
+  },
+  restoreFileVersion(fileId: number, versionId: number): Promise<StoredFileDetail> {
+    return request<StoredFileDetail>(`/files/${fileId}/versions/${versionId}/restore`, {
+      method: "POST",
+    });
   },
   deleteFile(fileId: number, force = false): Promise<void> {
     const suffix = force ? "?force=true" : "";

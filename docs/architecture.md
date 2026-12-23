@@ -842,3 +842,15 @@ FastAPI の例外ハンドラで一貫した JSON 形式を返す：
   - `transfer_service.py` の `SUPPORTED_FORMAT_VERSION` を `"2.6"` に更新し、`app_settings` のエクスポート／インポートと旧 `"1.0"`〜`"2.5"` との後方互換を維持。
 - **フロントエンド（`components/WbsBannerDialog.tsx`, `pages/TaskListPage.tsx`）**:
   - 内容未設定時はヘッダーに「メモバナーを追加」ボタンのみを表示し、内容設定時は検索バー上部に折りたたみ／展開・編集ボタン付きの Markdown バナーを表示。編集はコメント専用ダイアログと同一操作感の `WbsBannerDialog` で実施。
+
+## 18. ファイル管理 簡易バージョン管理・テキスト差分表示設計
+
+- **データモデル（マイグレーション `0018_add_file_versions`）**:
+  - `stored_file_versions` テーブル（`id`, `file_id` FK `stored_files.id` `ON DELETE CASCADE`, `version_number`（`UNIQUE(file_id, version_number)`）, `sha256_hash`, `stored_path`, `original_filename`, `description`, `content_type`, `file_size`, `created_at`）を追加。
+  - バージョン復元や別フォルダでの同一内容更新でも競合しないよう、`stored_files.sha256_hash` / `stored_path` の UNIQUE 制約を通常インデックス（`idx_stored_files_sha256_hash`, `idx_stored_files_stored_path`）へ移行し、物理ファイル削除時は `stored_files` と `stored_file_versions` の双方で未参照となったパスのみディスク削除（`_unlink_unreferenced_paths`）する。
+- **サービス・API（`file_service.py`, `app/api/files.py`）**:
+  - `POST /api/v1/files` で同一フォルダ・同一ファイル名（アクティブ）の既存ファイルがある場合に SHA-256 を比較し、内容が異なれば現行状態を `stored_file_versions` へ退避した上で最新版を更新（`new_version_created: true`）。`StoredFileRead` に `version_count`, `current_version`, `is_text` を含める。
+  - `GET /api/v1/files/{file_id}/versions`（降順の過去バージョン一覧）、`GET /api/v1/files/{file_id}/text` / `GET /api/v1/files/{file_id}/versions/{version_id}/text`（テキスト系判定・2MB 上限・バイナリ保護・UTF-8/CP932/EUC-JP デコード対応）、`GET /api/v1/files/{file_id}/versions/{version_id}/download`（`<stem>_v<N><ext>` ダウンロード）、`POST /api/v1/files/{file_id}/versions/{version_id}/restore`（現行版を履歴へ退避して復元）を提供。
+  - `transfer_service.py` の `SUPPORTED_FORMAT_VERSION` を `"2.7"` に更新し、`stored_file_versions` および過去バージョンの物理ファイル実体を ZIP / JSON エクスポート・インポートに含め、旧 `"1.0"`〜`"2.6"` との後方互換を維持。
+- **フロントエンド（`components/FileVersionHistoryModal.tsx`, `pages/FilesPage.tsx`, `utils/diff.ts`）**:
+  - 既存の `computeLineDiff` を再利用した `FileVersionHistoryModal` を追加し、過去バージョン一覧・最新版／直前版との差分・テキスト内容プレビュー・過去版ダウンロード・復元を提供。`FilesPage` の一覧行バージョンバッジおよび詳細モーダルの「履歴・差分」ボタンから起動できる。

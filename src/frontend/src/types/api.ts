@@ -159,6 +159,9 @@ export interface StoredFile {
   content_type: string;
   file_size: number;
   reference_count: number;
+  version_count?: number;
+  current_version?: number;
+  is_text?: boolean;
   created_at: string;
 }
 
@@ -169,6 +172,28 @@ export interface StoredFileDetail extends StoredFile {
 
 export interface StoredFileUploadResult extends StoredFileDetail {
   deduplicated: boolean;
+  new_version_created?: boolean;
+}
+
+export interface FileVersion {
+  id: number;
+  file_id: number;
+  version_number: number;
+  sha256_hash: string;
+  original_filename: string;
+  description: string;
+  content_type: string;
+  file_size: number;
+  is_text: boolean;
+  created_at: string;
+}
+
+export interface FileTextContent {
+  is_text: boolean;
+  content: string | null;
+  reason: string | null;
+  file_size: number;
+  content_type: string;
 }
 
 export interface ExportCounts {
@@ -178,6 +203,7 @@ export interface ExportCounts {
   work_item_comments: number;
   file_folders?: number;
   stored_files: number;
+  stored_file_versions?: number;
   work_item_attachments: number;
   task_attachments?: number;
   note_folders?: number;

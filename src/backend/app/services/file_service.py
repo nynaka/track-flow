@@ -12,7 +12,13 @@ from sqlalchemy.orm import Session, selectinload
 
 from app.core.config import Settings
 from app.core.exceptions import AppError
-from app.models.file import FileFolder, StoredFile, TaskAttachment, WorkItemAttachment
+from app.models.file import (
+    FileFolder,
+    StoredFile,
+    StoredFileVersion,
+    TaskAttachment,
+    WorkItemAttachment,
+)
 from app.models.task import Task, utcnow
 from app.models.work_item import WorkItem
 from app.schemas.file import (
@@ -24,7 +30,9 @@ from app.schemas.file import (
     FileFolderRead,
     FileFolderUpdate,
     FileReferenceRead,
+    FileTextContentRead,
     FileTrashPurgeRequest,
+    FileVersionRead,
     OrphanCleanupResult,
     StoredFileDetail,
     StoredFileRead,
@@ -37,6 +45,176 @@ from app.schemas.file import (
 
 CHUNK_SIZE = 1024 * 1024  # 1MB
 TRASH_RETENTION_DAYS = 90
+MAX_TEXT_PREVIEW_BYTES = 2 * 1024 * 1024  # 2MB
+
+TEXT_MIME_EXACT = {
+    "application/json",
+    "application/xml",
+    "application/javascript",
+    "application/x-javascript",
+    "application/typescript",
+    "application/yaml",
+    "application/x-yaml",
+    "application/toml",
+    "application/x-sh",
+    "application/sql",
+    "application/csv",
+    "application/xhtml+xml",
+    "image/svg+xml",
+}
+
+TEXT_EXTENSIONS = {
+    ".txt",
+    ".md",
+    ".markdown",
+    ".json",
+    ".jsonl",
+    ".yaml",
+    ".yml",
+    ".toml",
+    ".ini",
+    ".cfg",
+    ".conf",
+    ".env",
+    ".csv",
+    ".tsv",
+    ".xml",
+    ".html",
+    ".htm",
+    ".css",
+    ".scss",
+    ".less",
+    ".js",
+    ".jsx",
+    ".ts",
+    ".tsx",
+    ".mjs",
+    ".cjs",
+    ".py",
+    ".rb",
+    ".go",
+    ".rs",
+    ".java",
+    ".kt",
+    ".c",
+    ".h",
+    ".cpp",
+    ".hpp",
+    ".cs",
+    ".php",
+    ".sh",
+    ".bash",
+    ".zsh",
+    ".ps1",
+    ".bat",
+    ".sql",
+    ".graphql",
+    ".proto",
+    ".dockerfile",
+    ".gitignore",
+    ".log",
+    ".svg",
+    ".tex",
+    ".rst",
+    ".adoc",
+    ".properties",
+    ".gradle",
+    ".tf",
+    ".tfvars",
+}
+
+TEXT_BASENAMES = {
+    "dockerfile",
+    "makefile",
+    "readme",
+    "license",
+    "changelog",
+    ".gitignore",
+    ".env",
+}
+
+
+def is_text_file(content_type: str | None, filename: str | None) -> bool:
+    mime = (content_type or "").split(";", 1)[0].strip().lower()
+    if mime.startswith("text/") or mime in TEXT_MIME_EXACT:
+        return True
+    if mime.endswith("+json") or mime.endswith("+xml"):
+        return True
+    if filename:
+        lower_name = Path(filename).name.lower()
+        if lower_name in TEXT_BASENAMES:
+            return True
+        if Path(lower_name).suffix in TEXT_EXTENSIONS:
+            return True
+    return False
+
+
+def _read_text_content_from_path(
+    full_path: Path, content_type: str, filename: str, file_size: int
+) -> FileTextContentRead:
+    if not is_text_file(content_type, filename):
+        return FileTextContentRead(
+            is_text=False,
+            content=None,
+            reason="テキスト系ファイルではないため差分表示に対応していません。",
+            file_size=file_size,
+            content_type=content_type,
+        )
+    if file_size > MAX_TEXT_PREVIEW_BYTES:
+        return FileTextContentRead(
+            is_text=False,
+            content=None,
+            reason="ファイルサイズが上限（2MB）を超えているため差分を表示できません。",
+            file_size=file_size,
+            content_type=content_type,
+        )
+    raw = full_path.read_bytes()
+    if b"\x00" in raw:
+        return FileTextContentRead(
+            is_text=False,
+            content=None,
+            reason="バイナリデータが含まれているため差分を表示できません。",
+            file_size=file_size,
+            content_type=content_type,
+        )
+    for encoding in ("utf-8-sig", "utf-8", "cp932", "euc_jp"):
+        try:
+            decoded = raw.decode(encoding)
+            return FileTextContentRead(
+                is_text=True,
+                content=decoded,
+                reason=None,
+                file_size=file_size,
+                content_type=content_type,
+            )
+        except UnicodeDecodeError:
+            continue
+    return FileTextContentRead(
+        is_text=False,
+        content=None,
+        reason="対応していない文字コードのためテキストとして読み込めませんでした。",
+        file_size=file_size,
+        content_type=content_type,
+    )
+
+
+def _unlink_unreferenced_paths(db: Session, settings: Settings, rel_paths: list[str]) -> None:
+    candidates = {p for p in rel_paths if p}
+    if not candidates:
+        return
+    still_in_files = set(
+        db.scalars(select(StoredFile.stored_path).where(StoredFile.stored_path.in_(candidates))).all()
+    )
+    still_in_versions = set(
+        db.scalars(
+            select(StoredFileVersion.stored_path).where(
+                StoredFileVersion.stored_path.in_(candidates)
+            )
+        ).all()
+    )
+    referenced = still_in_files | still_in_versions
+    for rel_path in candidates - referenced:
+        (settings.upload_dir / rel_path).unlink(missing_ok=True)
 
 
 def _ensure_utc(dt: datetime) -> datetime:
@@ -128,6 +306,7 @@ def purge_expired_file_trash(db: Session, settings: Settings) -> OrphanCleanupRe
         .options(
             selectinload(StoredFile.attachments),
             selectinload(StoredFile.task_attachments),
+            selectinload(StoredFile.versions),
         )
     ).all()
     expired_folders = [
@@ -138,7 +317,7 @@ def purge_expired_file_trash(db: Session, settings: Settings) -> OrphanCleanupRe
 
     deleted_count = 0
     freed_bytes = 0
-    paths_to_remove: list[Path] = []
+    rel_paths_to_check: list[str] = []
     for stored in trashed:
         if stored.deleted_at is None or _ensure_utc(stored.deleted_at) > cutoff:
             continue
@@ -148,7 +327,9 @@ def purge_expired_file_trash(db: Session, settings: Settings) -> OrphanCleanupRe
             db.delete(task_att)
         deleted_count += 1
         freed_bytes += stored.file_size
-        paths_to_remove.append(settings.upload_dir / stored.stored_path)
+        rel_paths_to_check.append(stored.stored_path)
+        for ver in stored.versions:
+            rel_paths_to_check.append(ver.stored_path)
         db.delete(stored)
 
     expired_folder_ids = {f.id for f in expired_folders}
@@ -173,8 +354,7 @@ def purge_expired_file_trash(db: Session, settings: Settings) -> OrphanCleanupRe
 
     if deleted_count > 0 or deleted_folders > 0:
         db.commit()
-        for path in paths_to_remove:
-            path.unlink(missing_ok=True)
+        _unlink_unreferenced_paths(db, settings, rel_paths_to_check)
     return OrphanCleanupResult(
         deleted_count=deleted_count,
         freed_bytes=freed_bytes,
@@ -311,6 +491,31 @@ def _persist_new_stored_file(
     return stored, deduplicated
 
 
+def _next_file_version_number(db: Session, file_id: int) -> int:
+    max_ver = db.scalar(
+        select(func.max(StoredFileVersion.version_number)).where(
+            StoredFileVersion.file_id == file_id
+        )
+    )
+    return (int(max_ver) if max_ver is not None else 0) + 1
+
+
+def _archive_current_file_as_version(db: Session, stored: StoredFile) -> StoredFileVersion:
+    ver = StoredFileVersion(
+        file_id=stored.id,
+        version_number=_next_file_version_number(db, stored.id),
+        sha256_hash=stored.sha256_hash,
+        stored_path=stored.stored_path,
+        original_filename=stored.original_filename,
+        description=stored.description,
+        content_type=stored.content_type,
+        file_size=stored.file_size,
+        created_at=stored.created_at,
+    )
+    db.add(ver)
+    return ver
+
+
 async def upload_stored_file(
     db: Session,
     settings: Settings,
@@ -333,6 +538,50 @@ async def upload_stored_file(
     )
 
     try:
+        # 1. Check for an active file with the same name in the same folder -> version management
+        same_name_stmt = select(StoredFile).where(
+            StoredFile.deleted_at.is_(None),
+            StoredFile.original_filename == display_name,
+            StoredFile.folder_id.is_(None)
+            if folder_id is None
+            else StoredFile.folder_id == folder_id,
+        )
+        same_name_file = db.scalars(same_name_stmt).first()
+
+        if same_name_file is not None:
+            if same_name_file.sha256_hash == sha256_hash:
+                tmp_path.unlink(missing_ok=True)
+                if not same_name_file.description and description:
+                    same_name_file.description = description
+                    db.commit()
+                detail = get_file_detail(db, same_name_file.id)
+                return StoredFileUploadRead(
+                    **detail.model_dump(), deduplicated=True, new_version_created=False
+                )
+
+            rel_path = compute_relative_storage_path(sha256_hash)
+            dest_path = settings.upload_dir / rel_path
+            dest_path.parent.mkdir(parents=True, exist_ok=True)
+            if not dest_path.exists():
+                shutil.move(str(tmp_path), str(dest_path))
+            else:
+                tmp_path.unlink(missing_ok=True)
+
+            _archive_current_file_as_version(db, same_name_file)
+            same_name_file.sha256_hash = sha256_hash
+            same_name_file.stored_path = rel_path
+            same_name_file.content_type = content_type
+            same_name_file.file_size = total_size
+            if description:
+                same_name_file.description = description
+            same_name_file.created_at = utcnow()
+            db.commit()
+            detail = get_file_detail(db, same_name_file.id)
+            return StoredFileUploadRead(
+                **detail.model_dump(), deduplicated=False, new_version_created=True
+            )
+
+        # 2. Otherwise fall back to existing SHA-256 deduplication
         existing_file = db.scalars(
             select(StoredFile).where(StoredFile.sha256_hash == sha256_hash)
         ).first()
@@ -352,7 +601,9 @@ async def upload_stored_file(
                     existing_file.description = description
             db.commit()
             detail = get_file_detail(db, existing_file.id)
-            return StoredFileUploadRead(**detail.model_dump(), deduplicated=True)
+            return StoredFileUploadRead(
+                **detail.model_dump(), deduplicated=True, new_version_created=False
+            )
 
         stored, deduplicated = _persist_new_stored_file(
             db,
@@ -367,7 +618,9 @@ async def upload_stored_file(
         )
         db.commit()
         detail = get_file_detail(db, stored.id)
-        return StoredFileUploadRead(**detail.model_dump(), deduplicated=deduplicated)
+        return StoredFileUploadRead(
+            **detail.model_dump(), deduplicated=deduplicated, new_version_created=False
+        )
     except Exception:
         tmp_path.unlink(missing_ok=True)
         raise
@@ -733,6 +986,15 @@ def list_files(
         .group_by(TaskAttachment.file_id)
         .subquery()
     )
+    ver_subq = (
+        select(
+            StoredFileVersion.file_id,
+            func.count(StoredFileVersion.id).label("ver_count"),
+            func.max(StoredFileVersion.version_number).label("max_ver"),
+        )
+        .group_by(StoredFileVersion.file_id)
+        .subquery()
+    )
     total_refs = func.coalesce(wi_ref_subq.c.wi_ref_count, 0) + func.coalesce(
         task_ref_subq.c.task_ref_count, 0
     )
@@ -740,9 +1002,12 @@ def list_files(
         select(
             StoredFile,
             total_refs.label("ref_count"),
+            func.coalesce(ver_subq.c.ver_count, 0).label("ver_count"),
+            func.coalesce(ver_subq.c.max_ver, 0).label("max_ver"),
         )
         .outerjoin(wi_ref_subq, StoredFile.id == wi_ref_subq.c.file_id)
         .outerjoin(task_ref_subq, StoredFile.id == task_ref_subq.c.file_id)
+        .outerjoin(ver_subq, StoredFile.id == ver_subq.c.file_id)
         .where(StoredFile.deleted_at.is_(None))
         .order_by(StoredFile.created_at.desc(), StoredFile.id.desc())
     )
@@ -751,8 +1016,10 @@ def list_files(
     mime_filter = content_type.strip().lower() if content_type else None
 
     results: list[StoredFileRead] = []
-    for stored, ref_count in rows:
+    for stored, ref_count, ver_count, max_ver in rows:
         count_int = int(ref_count)
+        ver_count_int = int(ver_count)
+        max_ver_int = int(max_ver)
         if orphans_only and count_int > 0:
             continue
         if unassigned_only and stored.folder_id is not None:
@@ -775,6 +1042,9 @@ def list_files(
                 content_type=stored.content_type,
                 file_size=stored.file_size,
                 reference_count=count_int,
+                version_count=ver_count_int,
+                current_version=max_ver_int + 1,
+                is_text=is_text_file(stored.content_type, stored.original_filename),
                 created_at=stored.created_at,
             )
         )
@@ -818,6 +1088,7 @@ def get_file_detail(db: Session, file_id: int) -> StoredFileDetail:
             .selectinload(WorkItemAttachment.work_item)
             .selectinload(WorkItem.task),
             selectinload(StoredFile.task_attachments).selectinload(TaskAttachment.task),
+            selectinload(StoredFile.versions),
         )
     ).first()
     if stored is None:
@@ -853,6 +1124,8 @@ def get_file_detail(db: Session, file_id: int) -> StoredFileDetail:
         )
         for att in stored.attachments
     )
+    version_count = len(stored.versions)
+    max_ver = max((v.version_number for v in stored.versions), default=0)
     return StoredFileDetail(
         id=stored.id,
         folder_id=stored.folder_id,
@@ -862,10 +1135,140 @@ def get_file_detail(db: Session, file_id: int) -> StoredFileDetail:
         content_type=stored.content_type,
         file_size=stored.file_size,
         reference_count=len(references),
+        version_count=version_count,
+        current_version=max_ver + 1,
+        is_text=is_text_file(stored.content_type, stored.original_filename),
         created_at=stored.created_at,
         ancestors=_build_file_folder_ancestors(db, stored.folder_id),
         references=references,
     )
+
+
+def list_file_versions(db: Session, file_id: int) -> list[FileVersionRead]:
+    stored = db.get(StoredFile, file_id)
+    if stored is None or stored.deleted_at is not None:
+        raise AppError(
+            status_code=404,
+            code="FILE_NOT_FOUND",
+            message="指定されたファイルが見つかりません。",
+            details={"file_id": file_id},
+        )
+    versions = db.scalars(
+        select(StoredFileVersion)
+        .where(StoredFileVersion.file_id == file_id)
+        .order_by(StoredFileVersion.version_number.desc(), StoredFileVersion.id.desc())
+    ).all()
+    return [
+        FileVersionRead(
+            id=v.id,
+            file_id=v.file_id,
+            version_number=v.version_number,
+            sha256_hash=v.sha256_hash,
+            original_filename=v.original_filename,
+            description=v.description,
+            content_type=v.content_type,
+            file_size=v.file_size,
+            is_text=is_text_file(v.content_type, v.original_filename),
+            created_at=v.created_at,
+        )
+        for v in versions
+    ]
+
+
+def _get_file_version_or_404(
+    db: Session, file_id: int, version_id: int
+) -> tuple[StoredFile, StoredFileVersion]:
+    stored = db.get(StoredFile, file_id)
+    if stored is None or stored.deleted_at is not None:
+        raise AppError(
+            status_code=404,
+            code="FILE_NOT_FOUND",
+            message="指定されたファイルが見つかりません。",
+            details={"file_id": file_id},
+        )
+    ver = db.scalars(
+        select(StoredFileVersion).where(
+            StoredFileVersion.id == version_id,
+            StoredFileVersion.file_id == file_id,
+        )
+    ).first()
+    if ver is None:
+        raise AppError(
+            status_code=404,
+            code="FILE_VERSION_NOT_FOUND",
+            message="指定されたファイルバージョンが見つかりません。",
+            details={"file_id": file_id, "version_id": version_id},
+        )
+    return stored, ver
+
+
+def _resolve_blob_path(settings: Settings, rel_path: str, details: dict[str, int]) -> Path:
+    full_path = (settings.upload_dir / rel_path).resolve()
+    upload_root = settings.upload_dir.resolve()
+    if not str(full_path).startswith(str(upload_root)) or not full_path.is_file():
+        raise AppError(
+            status_code=404,
+            code="FILE_CONTENT_MISSING",
+            message="物理ファイルがストレージ上に存在しません。",
+            details=details,
+        )
+    return full_path
+
+
+def get_file_text_content(db: Session, settings: Settings, file_id: int) -> FileTextContentRead:
+    stored = db.get(StoredFile, file_id)
+    if stored is None or stored.deleted_at is not None:
+        raise AppError(
+            status_code=404,
+            code="FILE_NOT_FOUND",
+            message="指定されたファイルが見つかりません。",
+            details={"file_id": file_id},
+        )
+    full_path = _resolve_blob_path(settings, stored.stored_path, {"file_id": file_id})
+    return _read_text_content_from_path(
+        full_path, stored.content_type, stored.original_filename, stored.file_size
+    )
+
+
+def get_file_version_text_content(
+    db: Session, settings: Settings, file_id: int, version_id: int
+) -> FileTextContentRead:
+    _, ver = _get_file_version_or_404(db, file_id, version_id)
+    full_path = _resolve_blob_path(
+        settings, ver.stored_path, {"file_id": file_id, "version_id": version_id}
+    )
+    return _read_text_content_from_path(
+        full_path, ver.content_type, ver.original_filename, ver.file_size
+    )
+
+
+def get_file_version_for_download(
+    db: Session, settings: Settings, file_id: int, version_id: int
+) -> tuple[StoredFileVersion, Path]:
+    _, ver = _get_file_version_or_404(db, file_id, version_id)
+    full_path = _resolve_blob_path(
+        settings, ver.stored_path, {"file_id": file_id, "version_id": version_id}
+    )
+    return ver, full_path
+
+
+def restore_file_version(
+    db: Session, settings: Settings, file_id: int, version_id: int
+) -> StoredFileDetail:
+    stored, ver = _get_file_version_or_404(db, file_id, version_id)
+    # Verify physical blob still exists before restoring
+    _resolve_blob_path(settings, ver.stored_path, {"file_id": file_id, "version_id": version_id})
+
+    _archive_current_file_as_version(db, stored)
+    stored.sha256_hash = ver.sha256_hash
+    stored.stored_path = ver.stored_path
+    stored.original_filename = ver.original_filename
+    stored.description = ver.description
+    stored.content_type = ver.content_type
+    stored.file_size = ver.file_size
+    stored.created_at = utcnow()
+    db.commit()
+    return get_file_detail(db, file_id)
 
 
 def get_file_for_download(db: Session, settings: Settings, file_id: int) -> tuple[StoredFile, Path]:
@@ -1088,7 +1491,8 @@ def restore_file_folder(db: Session, folder_id: int) -> FileFolderRead:
 
 def _permanently_delete_folder_subtree(
     db: Session, settings: Settings, folder_id: int
-) -> tuple[int, int, int, list[Path]]:
+) -> tuple[int, int, int, list[str]]:
+    _ = settings
     folder_ids = set(_collect_descendant_file_folder_ids(db, folder_id))
     trashed_folder_ids: set[int] = set()
     active_folder_ids: set[int] = set()
@@ -1106,13 +1510,14 @@ def _permanently_delete_folder_subtree(
 
     deleted_files = 0
     freed_bytes = 0
-    paths_to_remove: list[Path] = []
+    rel_paths_to_check: list[str] = []
     files_in_trashed = db.scalars(
         select(StoredFile)
         .where(StoredFile.folder_id.in_(trashed_folder_ids))
         .options(
             selectinload(StoredFile.attachments),
             selectinload(StoredFile.task_attachments),
+            selectinload(StoredFile.versions),
         )
     ).all()
     for sf in files_in_trashed:
@@ -1125,7 +1530,9 @@ def _permanently_delete_folder_subtree(
                 db.delete(task_att)
             deleted_files += 1
             freed_bytes += sf.file_size
-            paths_to_remove.append(settings.upload_dir / sf.stored_path)
+            rel_paths_to_check.append(sf.stored_path)
+            for ver in sf.versions:
+                rel_paths_to_check.append(ver.stored_path)
             db.delete(sf)
 
     db.flush()
@@ -1136,7 +1543,7 @@ def _permanently_delete_folder_subtree(
             db.delete(target)
             deleted_folders += 1
 
-    return deleted_files, freed_bytes, deleted_folders, paths_to_remove
+    return deleted_files, freed_bytes, deleted_folders, rel_paths_to_check
 
 
 def permanently_delete_file_folder(db: Session, settings: Settings, folder_id: int) -> None:
@@ -1148,10 +1555,9 @@ def permanently_delete_file_folder(db: Session, settings: Settings, folder_id: i
             message="ゴミ箱に指定されたフォルダが見つかりません。",
             details={"folder_id": folder_id},
         )
-    _, _, _, paths_to_remove = _permanently_delete_folder_subtree(db, settings, folder_id)
+    _, _, _, rel_paths_to_check = _permanently_delete_folder_subtree(db, settings, folder_id)
     db.commit()
-    for path in paths_to_remove:
-        path.unlink(missing_ok=True)
+    _unlink_unreferenced_paths(db, settings, rel_paths_to_check)
 
 
 def list_trashed_files(db: Session, settings: Settings) -> list[TrashedFileRead]:
@@ -1209,6 +1615,7 @@ def permanently_delete_file(db: Session, settings: Settings, file_id: int) -> No
         .options(
             selectinload(StoredFile.attachments),
             selectinload(StoredFile.task_attachments),
+            selectinload(StoredFile.versions),
         )
     ).first()
     if stored is None:
@@ -1218,7 +1625,7 @@ def permanently_delete_file(db: Session, settings: Settings, file_id: int) -> No
             message="ゴミ箱に指定されたファイルが見つかりません。",
             details={"file_id": file_id},
         )
-    rel_path = stored.stored_path
+    rel_paths_to_check = [stored.stored_path, *(v.stored_path for v in stored.versions)]
     for att in list(stored.attachments):
         db.delete(att)
     for task_att in list(stored.task_attachments):
@@ -1226,7 +1633,7 @@ def permanently_delete_file(db: Session, settings: Settings, file_id: int) -> No
     db.flush()
     db.delete(stored)
     db.commit()
-    (settings.upload_dir / rel_path).unlink(missing_ok=True)
+    _unlink_unreferenced_paths(db, settings, rel_paths_to_check)
 
 
 def purge_file_trash(
@@ -1238,7 +1645,7 @@ def purge_file_trash(
     deleted_count = 0
     freed_bytes = 0
     deleted_folders = 0
-    paths_to_remove: list[Path] = []
+    rel_paths_to_check: list[str] = []
 
     if payload.file_ids:
         targets = db.scalars(
@@ -1247,6 +1654,7 @@ def purge_file_trash(
             .options(
                 selectinload(StoredFile.attachments),
                 selectinload(StoredFile.task_attachments),
+                selectinload(StoredFile.versions),
             )
         ).all()
         for stored in targets:
@@ -1256,7 +1664,9 @@ def purge_file_trash(
                 db.delete(task_att)
             deleted_count += 1
             freed_bytes += stored.file_size
-            paths_to_remove.append(settings.upload_dir / stored.stored_path)
+            rel_paths_to_check.append(stored.stored_path)
+            for ver in stored.versions:
+                rel_paths_to_check.append(ver.stored_path)
             db.delete(stored)
         db.flush()
 
@@ -1269,12 +1679,11 @@ def purge_file_trash(
             deleted_count += d_files
             freed_bytes += f_bytes
             deleted_folders += d_folders
-            paths_to_remove.extend(f_paths)
+            rel_paths_to_check.extend(f_paths)
 
     if deleted_count > 0 or deleted_folders > 0:
         db.commit()
-        for path in paths_to_remove:
-            path.unlink(missing_ok=True)
+        _unlink_unreferenced_paths(db, settings, rel_paths_to_check)
     return OrphanCleanupResult(
         deleted_count=deleted_count,
         freed_bytes=freed_bytes,

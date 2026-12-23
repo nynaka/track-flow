@@ -1,3 +1,4 @@
+from pathlib import Path
 from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, File, Form, Query, UploadFile, status
@@ -13,7 +14,9 @@ from app.schemas.file import (
     FileFolderCreate,
     FileFolderRead,
     FileFolderUpdate,
+    FileTextContentRead,
     FileTrashPurgeRequest,
+    FileVersionRead,
     OrphanCleanupResult,
     StoredFileDetail,
     StoredFileRead,
@@ -315,6 +318,85 @@ def download_file(
             "X-Content-Type-Options": "nosniff",
         },
     )
+
+
+@router.get(
+    "/files/{file_id}/versions",
+    response_model=list[FileVersionRead],
+    summary="ファイルの過去バージョン一覧",
+)
+def list_file_versions(
+    file_id: int,
+    db: Session = Depends(get_db),
+) -> list[FileVersionRead]:
+    return file_service.list_file_versions(db, file_id)
+
+
+@router.get(
+    "/files/{file_id}/text",
+    response_model=FileTextContentRead,
+    summary="最新バージョンファイルのテキスト内容取得（差分比較用）",
+)
+def get_file_text(
+    file_id: int,
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+) -> FileTextContentRead:
+    return file_service.get_file_text_content(db, settings, file_id)
+
+
+@router.get(
+    "/files/{file_id}/versions/{version_id}/text",
+    response_model=FileTextContentRead,
+    summary="過去バージョンファイルのテキスト内容取得（差分比較用）",
+)
+def get_file_version_text(
+    file_id: int,
+    version_id: int,
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+) -> FileTextContentRead:
+    return file_service.get_file_version_text_content(db, settings, file_id, version_id)
+
+
+@router.get(
+    "/files/{file_id}/versions/{version_id}/download",
+    summary="過去バージョンファイルのダウンロード",
+)
+def download_file_version(
+    file_id: int,
+    version_id: int,
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+) -> FileResponse:
+    ver, full_path = file_service.get_file_version_for_download(db, settings, file_id, version_id)
+    raw_path = Path(ver.original_filename)
+    versioned_name = file_service.sanitize_filename(
+        f"{raw_path.stem}_v{ver.version_number}{raw_path.suffix}"
+    )
+    encoded_name = quote(versioned_name)
+    return FileResponse(
+        path=full_path,
+        media_type=ver.content_type or "application/octet-stream",
+        headers={
+            "Content-Disposition": f"attachment; filename*=UTF-8''{encoded_name}",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
+
+
+@router.post(
+    "/files/{file_id}/versions/{version_id}/restore",
+    response_model=StoredFileDetail,
+    summary="過去バージョンを最新版として復元",
+)
+def restore_file_version(
+    file_id: int,
+    version_id: int,
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+) -> StoredFileDetail:
+    return file_service.restore_file_version(db, settings, file_id, version_id)
 
 
 @router.delete(

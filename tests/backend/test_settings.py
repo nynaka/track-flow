@@ -38,7 +38,7 @@ def test_wbs_banner_backup_roundtrip(client: TestClient) -> None:
     exp_res = client.get("/api/v1/export", params={"format": "json"})
     assert exp_res.status_code == 200
     bundle = exp_res.json()
-    assert bundle["manifest"]["format_version"] == "2.6"
+    assert bundle["manifest"]["format_version"] == "2.7"
     assert bundle["manifest"]["counts"]["app_settings"] == 1
     assert any(
         s["key"] == "wbs_banner" and s["value"] == "重要な共有メモ"

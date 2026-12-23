@@ -51,6 +51,8 @@ class StoredFile(Base):
     __table_args__ = (
         Index("idx_stored_files_deleted_at", "deleted_at"),
         Index("idx_stored_files_folder_id", "folder_id"),
+        Index("idx_stored_files_sha256_hash", "sha256_hash"),
+        Index("idx_stored_files_stored_path", "stored_path"),
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
@@ -60,8 +62,8 @@ class StoredFile(Base):
         nullable=True,
         default=None,
     )
-    sha256_hash: Mapped[str] = mapped_column(String(64), nullable=False, unique=True)
-    stored_path: Mapped[str] = mapped_column(String(255), nullable=False, unique=True)
+    sha256_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    stored_path: Mapped[str] = mapped_column(String(255), nullable=False)
     original_filename: Mapped[str] = mapped_column(String(255), nullable=False)
     description: Mapped[str] = mapped_column(Text, nullable=False, default="")
     content_type: Mapped[str] = mapped_column(String(128), nullable=False)
@@ -84,6 +86,41 @@ class StoredFile(Base):
         back_populates="stored_file",
         passive_deletes=True,
     )
+    versions: Mapped[list["StoredFileVersion"]] = relationship(
+        "StoredFileVersion",
+        back_populates="stored_file",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
+        order_by="StoredFileVersion.version_number.desc()",
+    )
+
+
+class StoredFileVersion(Base):
+    __tablename__ = "stored_file_versions"
+    __table_args__ = (
+        UniqueConstraint("file_id", "version_number", name="uq_stored_file_versions_file_ver"),
+        Index("idx_stored_file_versions_file_id", "file_id"),
+        Index("idx_stored_file_versions_stored_path", "stored_path"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    file_id: Mapped[int] = mapped_column(
+        Integer,
+        ForeignKey("stored_files.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    version_number: Mapped[int] = mapped_column(Integer, nullable=False)
+    sha256_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    stored_path: Mapped[str] = mapped_column(String(255), nullable=False)
+    original_filename: Mapped[str] = mapped_column(String(255), nullable=False)
+    description: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    content_type: Mapped[str] = mapped_column(String(128), nullable=False)
+    file_size: Mapped[int] = mapped_column(Integer, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utcnow
+    )
+
+    stored_file: Mapped["StoredFile"] = relationship("StoredFile", back_populates="versions")
 
 
 class WorkItemAttachment(Base):
