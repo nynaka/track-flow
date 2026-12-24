@@ -16,6 +16,7 @@ class AttachmentRead(BaseModel):
     content_type: str
     file_size: int
     deduplicated: bool = False
+    new_version_created: bool = False
     created_at: datetime
     updated_at: datetime
 
@@ -32,6 +33,7 @@ class TaskAttachmentRead(BaseModel):
     content_type: str
     file_size: int
     deduplicated: bool = False
+    new_version_created: bool = False
     created_at: datetime
     updated_at: datetime
 

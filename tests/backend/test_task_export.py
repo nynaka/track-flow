@@ -111,22 +111,36 @@ def test_export_task_hierarchy_wbs_work_items_and_attachments(client: TestClient
     assert att_wi.status_code == 201
     att_wi_data = att_wi.json()
 
-    # Upload attachment with duplicate display filename to child task (different content)
+    # Attach two distinct files with duplicate display filename to child task (different content)
     child_file1_bytes = b"child file version 1"
     child_file2_bytes = b"child file version 2"
     res_c1 = client.post(
         f"/api/v1/tasks/{child['id']}/attachments",
-        files={"file": ("memo.txt", child_file1_bytes, "text/plain")},
+        files={"file": ("memo_a.txt", child_file1_bytes, "text/plain")},
         data={"description": "メモ1"},
     )
     assert res_c1.status_code == 201
+    assert (
+        client.patch(
+            f"/api/v1/task-attachments/{res_c1.json()['id']}",
+            json={"display_filename": "memo.txt"},
+        ).status_code
+        == 200
+    )
     child_wi = _create_work_item(client, child["id"], title="子作業")
     res_c2 = client.post(
         f"/api/v1/work-items/{child_wi['id']}/attachments",
-        files={"file": ("memo.txt", child_file2_bytes, "text/plain")},
+        files={"file": ("memo_b.txt", child_file2_bytes, "text/plain")},
         data={"description": "メモ2"},
     )
     assert res_c2.status_code == 201
+    assert (
+        client.patch(
+            f"/api/v1/attachments/{res_c2.json()['id']}",
+            json={"display_filename": "memo.txt"},
+        ).status_code
+        == 200
+    )
 
     # Export parent task as ZIP
     res = client.get(f"/api/v1/tasks/{parent['id']}/export")

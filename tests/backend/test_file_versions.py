@@ -239,3 +239,200 @@ def test_file_versions_preserved_across_zip_backup_roundtrip(client: TestClient)
         client.get(f"/api/v1/files/{fid}/versions/{versions[0]['id']}/text").json()["content"]
         == "alpha\nbeta\n"
     )
+
+
+def test_task_and_work_item_same_name_upload_versions_within_task_family(
+    client: TestClient,
+) -> None:
+    # Build hierarchy: parent -> child1 -> grandchild, plus sibling child2
+    parent = client.post("/api/v1/tasks", json={"title": "親タスク"}).json()
+    child1 = client.post(
+        "/api/v1/tasks", json={"title": "子タスク1", "parent_id": parent["id"]}
+    ).json()
+    grandchild = client.post(
+        "/api/v1/tasks", json={"title": "孫タスク", "parent_id": child1["id"]}
+    ).json()
+    child2 = client.post(
+        "/api/v1/tasks", json={"title": "子タスク2", "parent_id": parent["id"]}
+    ).json()
+
+    # Unrelated task tree
+    other_root = client.post("/api/v1/tasks", json={"title": "別親タスク"}).json()
+    other_wi = client.post(
+        f"/api/v1/tasks/{other_root['id']}/work-items", json={"title": "別作業項目"}
+    ).json()
+
+    gc_wi = client.post(
+        f"/api/v1/tasks/{grandchild['id']}/work-items", json={"title": "孫作業項目"}
+    ).json()
+    c2_wi = client.post(
+        f"/api/v1/tasks/{child2['id']}/work-items", json={"title": "子2作業項目"}
+    ).json()
+
+    v1 = b"version 1 content\n"
+    v2 = b"version 2 content\n"
+    v3 = b"version 3 content\n"
+    v4 = b"version 4 content\n"
+    v5 = b"version 5 content\n"
+    other_v1 = b"other task tree content\n"
+
+    # 1. Upload v1 on parent task
+    r1 = client.post(
+        f"/api/v1/tasks/{parent['id']}/attachments",
+        files={"file": ("design.md", v1, "text/markdown")},
+        data={"description": "親タスク初版"},
+    )
+    assert r1.status_code == 201
+    att1 = r1.json()
+    file_id = att1["file_id"]
+    assert att1["new_version_created"] is False
+    assert att1["deduplicated"] is False
+
+    # 2. Re-upload v2 with same name on parent task -> creates v2, keeps single attachment
+    r2 = client.post(
+        f"/api/v1/tasks/{parent['id']}/attachments",
+        files={"file": ("design.md", v2, "text/markdown")},
+        data={"description": "親タスク第2版"},
+    )
+    assert r2.status_code == 201
+    att2 = r2.json()
+    assert att2["file_id"] == file_id
+    assert att2["id"] == att1["id"]
+    assert att2["new_version_created"] is True
+    assert att2["deduplicated"] is False
+    assert att2["sha256_hash"] == hashlib.sha256(v2).hexdigest()
+    assert att2["description"] == "親タスク第2版"
+
+    # Same content re-upload on same parent task -> 409 DUPLICATE_ATTACHMENT
+    r_dup = client.post(
+        f"/api/v1/tasks/{parent['id']}/attachments",
+        files={"file": ("design.md", v2, "text/markdown")},
+        data={"description": "重複"},
+    )
+    assert r_dup.status_code == 409
+
+    # 3. Upload v3 with same name on grandchild's work item -> updates same file_id to v3 and links
+    r3 = client.post(
+        f"/api/v1/work-items/{gc_wi['id']}/attachments",
+        files={"file": ("design.md", v3, "text/markdown")},
+        data={"description": "孫作業項目で更新"},
+    )
+    assert r3.status_code == 201
+    att3 = r3.json()
+    assert att3["file_id"] == file_id
+    assert att3["work_item_id"] == gc_wi["id"]
+    assert att3["new_version_created"] is True
+    assert att3["deduplicated"] is False
+    assert att3["sha256_hash"] == hashlib.sha256(v3).hexdigest()
+
+    # 4. Re-upload v4 with same name on same grandchild work item -> updates to v4, keeps link
+    r4 = client.post(
+        f"/api/v1/work-items/{gc_wi['id']}/attachments",
+        files={"file": ("design.md", v4, "text/markdown")},
+        data={"description": "孫作業項目でさらに更新"},
+    )
+    assert r4.status_code == 201
+    att4 = r4.json()
+    assert att4["file_id"] == file_id
+    assert att4["id"] == att3["id"]
+    assert att4["new_version_created"] is True
+    assert att4["sha256_hash"] == hashlib.sha256(v4).hexdigest()
+
+    # 5. Upload v5 on sibling child2 task -> still same root parent -> updates same file_id to v5
+    r5 = client.post(
+        f"/api/v1/tasks/{child2['id']}/attachments",
+        files={"file": ("design.md", v5, "text/markdown")},
+        data={"description": "子タスク2で更新"},
+    )
+    assert r5.status_code == 201
+    att5 = r5.json()
+    assert att5["file_id"] == file_id
+    assert att5["task_id"] == child2["id"]
+    assert att5["new_version_created"] is True
+    assert att5["sha256_hash"] == hashlib.sha256(v5).hexdigest()
+
+    # 6. Upload identical v5 on sibling work item c2_wi -> reuses file_id without new version
+    r6 = client.post(
+        f"/api/v1/work-items/{c2_wi['id']}/attachments",
+        files={"file": ("design.md", v5, "text/markdown")},
+        data={"description": "同一内容リンク"},
+    )
+    assert r6.status_code == 201
+    att6 = r6.json()
+    assert att6["file_id"] == file_id
+    assert att6["new_version_created"] is False
+    assert att6["deduplicated"] is True
+
+    # Verify version history on file_id: current_version=5, 4 archived versions [4, 3, 2, 1]
+    detail = client.get(f"/api/v1/files/{file_id}").json()
+    assert detail["current_version"] == 5
+    assert detail["version_count"] == 4
+    assert detail["reference_count"] == 4  # parent, gc_wi, child2, c2_wi
+
+    versions = client.get(f"/api/v1/files/{file_id}/versions").json()
+    assert [v["version_number"] for v in versions] == [4, 3, 2, 1]
+
+    # Parent task attachment now reflects latest v5
+    parent_detail = client.get(f"/api/v1/tasks/{parent['id']}").json()
+    assert len(parent_detail["attachments"]) == 1
+    assert parent_detail["attachments"][0]["file_id"] == file_id
+    assert parent_detail["attachments"][0]["sha256_hash"] == hashlib.sha256(v5).hexdigest()
+
+    # 7. Unrelated task tree uploading same filename creates a SEPARATE StoredFile
+    r_other = client.post(
+        f"/api/v1/work-items/{other_wi['id']}/attachments",
+        files={"file": ("design.md", other_v1, "text/markdown")},
+        data={"description": "別ツリー"},
+    )
+    assert r_other.status_code == 201
+    other_att = r_other.json()
+    assert other_att["file_id"] != file_id
+    assert other_att["new_version_created"] is False
+    assert other_att["deduplicated"] is False
+
+    # Original file_id is untouched
+    detail_after = client.get(f"/api/v1/files/{file_id}").json()
+    assert detail_after["current_version"] == 5
+    assert detail_after["sha256_hash"] == hashlib.sha256(v5).hexdigest()
+
+
+def test_task_family_versioning_ignores_unrelated_folder_and_works_when_moved_to_folder(
+    client: TestClient,
+) -> None:
+    folder = client.post("/api/v1/file-folders", json={"name": "設計フォルダ"}).json()
+    parent = client.post("/api/v1/tasks", json={"title": "親"}).json()
+    child = client.post(
+        "/api/v1/tasks", json={"title": "子", "parent_id": parent["id"]}
+    ).json()
+    child_wi = client.post(
+        f"/api/v1/tasks/{child['id']}/work-items", json={"title": "子作業項目"}
+    ).json()
+
+    # Upload to folder in file manager, then link to child work item
+    f1 = client.post(
+        "/api/v1/files",
+        files={"file": ("spec.txt", b"v1", "text/plain")},
+        data={"description": "フォルダ内初版", "folder_id": str(folder["id"])},
+    ).json()
+    r_link = client.post(
+        f"/api/v1/work-items/{child_wi['id']}/attachments/link",
+        json={"file_id": f1["id"], "description": "リンク"},
+    )
+    assert r_link.status_code == 201
+
+    # Upload new version with same filename on parent task -> finds f1 via child work item!
+    r_up = client.post(
+        f"/api/v1/tasks/{parent['id']}/attachments",
+        files={"file": ("spec.txt", b"v2", "text/plain")},
+        data={"description": "親から更新"},
+    )
+    assert r_up.status_code == 201
+    body = r_up.json()
+    assert body["file_id"] == f1["id"]
+    assert body["new_version_created"] is True
+
+    detail = client.get(f"/api/v1/files/{f1['id']}").json()
+    assert detail["folder_id"] == folder["id"]  # folder preserved
+    assert detail["current_version"] == 2
+    assert detail["version_count"] == 1
+

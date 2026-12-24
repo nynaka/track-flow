@@ -6,7 +6,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from fastapi import UploadFile
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, selectinload
 
@@ -374,7 +374,10 @@ def sanitize_filename(raw_name: str | None) -> str:
 
 
 def _to_attachment_read(
-    att: WorkItemAttachment, stored: StoredFile, deduplicated: bool = False
+    att: WorkItemAttachment,
+    stored: StoredFile,
+    deduplicated: bool = False,
+    new_version_created: bool = False,
 ) -> AttachmentRead:
     return AttachmentRead(
         id=att.id,
@@ -386,13 +389,17 @@ def _to_attachment_read(
         content_type=stored.content_type,
         file_size=stored.file_size,
         deduplicated=deduplicated,
+        new_version_created=new_version_created,
         created_at=att.created_at,
         updated_at=att.updated_at,
     )
 
 
 def _to_task_attachment_read(
-    att: TaskAttachment, stored: StoredFile, deduplicated: bool = False
+    att: TaskAttachment,
+    stored: StoredFile,
+    deduplicated: bool = False,
+    new_version_created: bool = False,
 ) -> TaskAttachmentRead:
     return TaskAttachmentRead(
         id=att.id,
@@ -404,6 +411,7 @@ def _to_task_attachment_read(
         content_type=stored.content_type,
         file_size=stored.file_size,
         deduplicated=deduplicated,
+        new_version_created=new_version_created,
         created_at=att.created_at,
         updated_at=att.updated_at,
     )
@@ -516,6 +524,126 @@ def _archive_current_file_as_version(db: Session, stored: StoredFile) -> StoredF
     return ver
 
 
+def _apply_new_file_version(
+    db: Session,
+    settings: Settings,
+    stored: StoredFile,
+    tmp_path: Path,
+    sha256_hash: str,
+    total_size: int,
+    content_type: str,
+    description: str,
+) -> None:
+    rel_path = compute_relative_storage_path(sha256_hash)
+    dest_path = settings.upload_dir / rel_path
+    dest_path.parent.mkdir(parents=True, exist_ok=True)
+    if not dest_path.exists():
+        shutil.move(str(tmp_path), str(dest_path))
+    else:
+        tmp_path.unlink(missing_ok=True)
+
+    _archive_current_file_as_version(db, stored)
+    stored.sha256_hash = sha256_hash
+    stored.stored_path = rel_path
+    stored.content_type = content_type
+    stored.file_size = total_size
+    if description:
+        stored.description = description
+    stored.created_at = utcnow()
+
+
+def _collect_task_family_ids(db: Session, task_id: int) -> list[int]:
+    rows = db.execute(select(Task.id, Task.parent_id)).all()
+    parent_map: dict[int, int | None] = {}
+    children_map: dict[int | None, list[int]] = {}
+    for tid, pid in rows:
+        parent_map[tid] = pid
+        children_map.setdefault(pid, []).append(tid)
+
+    root_id = task_id
+    visited_up: set[int] = {root_id}
+    while True:
+        pid = parent_map.get(root_id)
+        if pid is None or pid not in parent_map or pid in visited_up:
+            break
+        visited_up.add(pid)
+        root_id = pid
+
+    family_ids: list[int] = []
+    stack = [root_id]
+    visited_down: set[int] = set()
+    while stack:
+        curr = stack.pop()
+        if curr in visited_down:
+            continue
+        visited_down.add(curr)
+        family_ids.append(curr)
+        for child_id in children_map.get(curr, []):
+            stack.append(child_id)
+    return family_ids
+
+
+def _find_same_name_file_in_task_family(
+    db: Session,
+    task_id: int,
+    display_name: str,
+    target_work_item_id: int | None = None,
+) -> StoredFile | None:
+    family_task_ids = _collect_task_family_ids(db, task_id)
+    if not family_task_ids:
+        return None
+
+    candidates: list[tuple[int, int, StoredFile]] = []
+
+    task_att_rows = db.execute(
+        select(TaskAttachment, StoredFile)
+        .join(StoredFile, TaskAttachment.file_id == StoredFile.id)
+        .where(
+            TaskAttachment.task_id.in_(family_task_ids),
+            StoredFile.deleted_at.is_(None),
+            or_(
+                TaskAttachment.display_filename == display_name,
+                StoredFile.original_filename == display_name,
+            ),
+        )
+    ).all()
+    for att, stored in task_att_rows:
+        if target_work_item_id is None and att.task_id == task_id:
+            priority = 0
+        elif att.task_id == task_id:
+            priority = 1
+        else:
+            priority = 2
+        candidates.append((priority, -stored.id, stored))
+
+    wi_att_rows = db.execute(
+        select(WorkItemAttachment, WorkItem.task_id, StoredFile)
+        .join(WorkItem, WorkItemAttachment.work_item_id == WorkItem.id)
+        .join(StoredFile, WorkItemAttachment.file_id == StoredFile.id)
+        .where(
+            WorkItem.task_id.in_(family_task_ids),
+            StoredFile.deleted_at.is_(None),
+            or_(
+                WorkItemAttachment.display_filename == display_name,
+                StoredFile.original_filename == display_name,
+            ),
+        )
+    ).all()
+    for att, att_task_id, stored in wi_att_rows:
+        if target_work_item_id is not None and att.work_item_id == target_work_item_id:
+            priority = 0
+        elif att_task_id == task_id:
+            priority = 1
+        else:
+            priority = 2
+        candidates.append((priority, -stored.id, stored))
+
+    if not candidates:
+        return None
+    candidates.sort(key=lambda item: (item[0], item[1]))
+    return candidates[0][2]
+
+
 async def upload_stored_file(
     db: Session,
     settings: Settings,
@@ -559,22 +687,16 @@ async def upload_stored_file(
                     **detail.model_dump(), deduplicated=True, new_version_created=False
                 )
 
-            rel_path = compute_relative_storage_path(sha256_hash)
-            dest_path = settings.upload_dir / rel_path
-            dest_path.parent.mkdir(parents=True, exist_ok=True)
-            if not dest_path.exists():
-                shutil.move(str(tmp_path), str(dest_path))
-            else:
-                tmp_path.unlink(missing_ok=True)
-
-            _archive_current_file_as_version(db, same_name_file)
-            same_name_file.sha256_hash = sha256_hash
-            same_name_file.stored_path = rel_path
-            same_name_file.content_type = content_type
-            same_name_file.file_size = total_size
-            if description:
-                same_name_file.description = description
-            same_name_file.created_at = utcnow()
+            _apply_new_file_version(
+                db,
+                settings,
+                same_name_file,
+                tmp_path,
+                sha256_hash,
+                total_size,
+                content_type,
+                description,
+            )
             db.commit()
             detail = get_file_detail(db, same_name_file.id)
             return StoredFileUploadRead(
@@ -647,6 +769,71 @@ async def upload_attachment(
     )
 
     try:
+        # 1. Check for an active file with the same name attached in the same task family
+        same_name_file = _find_same_name_file_in_task_family(
+            db, work_item.task_id, display_name, target_work_item_id=work_item_id
+        )
+        if same_name_file is not None:
+            existing_att = db.scalars(
+                select(WorkItemAttachment).where(
+                    WorkItemAttachment.work_item_id == work_item_id,
+                    WorkItemAttachment.file_id == same_name_file.id,
+                )
+            ).first()
+            if same_name_file.sha256_hash == sha256_hash:
+                tmp_path.unlink(missing_ok=True)
+                if existing_att is not None:
+                    raise AppError(
+                        status_code=409,
+                        code="DUPLICATE_ATTACHMENT",
+                        message="同一のファイルが既にこの作業項目に添付されています。",
+                        details={"work_item_id": work_item_id, "sha256_hash": sha256_hash},
+                    )
+                att = WorkItemAttachment(
+                    work_item_id=work_item_id,
+                    file_id=same_name_file.id,
+                    display_filename=display_name,
+                    description=description,
+                )
+                db.add(att)
+                db.commit()
+                db.refresh(att)
+                return _to_attachment_read(
+                    att, same_name_file, deduplicated=True, new_version_created=False
+                )
+
+            _apply_new_file_version(
+                db,
+                settings,
+                same_name_file,
+                tmp_path,
+                sha256_hash,
+                total_size,
+                content_type,
+                description,
+            )
+            if existing_att is not None:
+                if description:
+                    existing_att.description = description
+                existing_att.updated_at = utcnow()
+                db.commit()
+                db.refresh(existing_att)
+                return _to_attachment_read(
+                    existing_att, same_name_file, deduplicated=False, new_version_created=True
+                )
+            att = WorkItemAttachment(
+                work_item_id=work_item_id,
+                file_id=same_name_file.id,
+                display_filename=display_name,
+                description=description,
+            )
+            db.add(att)
+            db.commit()
+            db.refresh(att)
+            return _to_attachment_read(
+                att, same_name_file, deduplicated=False, new_version_created=True
+            )
+
         existing_file = db.scalars(
             select(StoredFile).where(StoredFile.sha256_hash == sha256_hash)
         ).first()
@@ -727,6 +914,71 @@ async def upload_task_attachment(
     )
 
     try:
+        # 1. Check for an active file with the same name attached in the same task family
+        same_name_file = _find_same_name_file_in_task_family(
+            db, task_id, display_name, target_work_item_id=None
+        )
+        if same_name_file is not None:
+            existing_att = db.scalars(
+                select(TaskAttachment).where(
+                    TaskAttachment.task_id == task_id,
+                    TaskAttachment.file_id == same_name_file.id,
+                )
+            ).first()
+            if same_name_file.sha256_hash == sha256_hash:
+                tmp_path.unlink(missing_ok=True)
+                if existing_att is not None:
+                    raise AppError(
+                        status_code=409,
+                        code="DUPLICATE_ATTACHMENT",
+                        message="同一のファイルが既にこのタスクに添付されています。",
+                        details={"task_id": task_id, "sha256_hash": sha256_hash},
+                    )
+                att = TaskAttachment(
+                    task_id=task_id,
+                    file_id=same_name_file.id,
+                    display_filename=display_name,
+                    description=description,
+                )
+                db.add(att)
+                db.commit()
+                db.refresh(att)
+                return _to_task_attachment_read(
+                    att, same_name_file, deduplicated=True, new_version_created=False
+                )
+
+            _apply_new_file_version(
+                db,
+                settings,
+                same_name_file,
+                tmp_path,
+                sha256_hash,
+                total_size,
+                content_type,
+                description,
+            )
+            if existing_att is not None:
+                if description:
+                    existing_att.description = description
+                existing_att.updated_at = utcnow()
+                db.commit()
+                db.refresh(existing_att)
+                return _to_task_attachment_read(
+                    existing_att, same_name_file, deduplicated=False, new_version_created=True
+                )
+            att = TaskAttachment(
+                task_id=task_id,
+                file_id=same_name_file.id,
+                display_filename=display_name,
+                description=description,
+            )
+            db.add(att)
+            db.commit()
+            db.refresh(att)
+            return _to_task_attachment_read(
+                att, same_name_file, deduplicated=False, new_version_created=True
+            )
+
         existing_file = db.scalars(
             select(StoredFile).where(StoredFile.sha256_hash == sha256_hash)
         ).first()

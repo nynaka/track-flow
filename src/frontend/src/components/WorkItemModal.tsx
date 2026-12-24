@@ -138,9 +138,11 @@ export function WorkItemModal({
     setNotice(null);
     const att = await api.uploadAttachment(item.id, file, desc);
     setNotice(
-      att.deduplicated
-        ? "既存の同一物理ファイルを再利用してリンクしました（重複保存なし）。"
-        : "ファイルをアップロードしました。",
+      att.new_version_created
+        ? "同名ファイルの新バージョンとして更新し、リンクしました。"
+        : att.deduplicated
+          ? "既存の同一物理ファイルを再利用してリンクしました（重複保存なし）。"
+          : "ファイルをアップロードしました。",
     );
     await onUpdated();
     api.listFiles().then(setExistingFiles).catch(() => {});

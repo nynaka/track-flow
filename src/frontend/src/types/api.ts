@@ -59,6 +59,7 @@ export interface Attachment {
   content_type: string;
   file_size: number;
   deduplicated: boolean;
+  new_version_created?: boolean;
   created_at: string;
   updated_at: string;
 }
@@ -73,6 +74,7 @@ export interface TaskAttachment {
   content_type: string;
   file_size: number;
   deduplicated: boolean;
+  new_version_created?: boolean;
   created_at: string;
   updated_at: string;
 }

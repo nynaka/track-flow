@@ -447,9 +447,11 @@ export function TaskDetailPage() {
     setNoticeLink(null);
     const att = await api.uploadTaskAttachment(numericId, file, description);
     setNotice(
-      att.deduplicated
-        ? "既存の同一物理ファイルを再利用してタスクにリンクしました（重複保存なし）。"
-        : "タスクにファイルをアップロードしました。",
+      att.new_version_created
+        ? "同名ファイルの新バージョンとして更新し、タスクにリンクしました。"
+        : att.deduplicated
+          ? "既存の同一物理ファイルを再利用してタスクにリンクしました（重複保存なし）。"
+          : "タスクにファイルをアップロードしました。",
     );
     await loadData();
   };
