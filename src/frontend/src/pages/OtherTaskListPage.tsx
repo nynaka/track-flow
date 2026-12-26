@@ -522,14 +522,6 @@ export function OtherTaskListPage() {
           </div>
         </div>
 
-        {t.status === "in_progress" && (
-          <div className="mt-1.5 text-right">
-            <Link to="/" className="text-xs font-medium text-blue-600 hover:underline">
-              WBS 表示 →
-            </Link>
-          </div>
-        )}
-
         {hasNestedChildren && (
           <div
             data-children-of={t.id}

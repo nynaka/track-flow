@@ -312,6 +312,7 @@ describe("OtherTaskListPage nested parent-child-grandchild Kanban display", () =
     // In-progress column root cards list uses 2-column grid
     const inProgressCardsGrid = inProgressCol.querySelector<HTMLElement>('[data-column-cards="in_progress"]')!;
     expect(inProgressCardsGrid.className).toContain("md:grid-cols-2");
+    expect(inProgressCol.textContent).not.toContain("WBS 表示");
 
     // Multi-child parent in in_progress spans 2 columns and lays out children in 2 columns
     const multiParentCard = inProgressCol.querySelector<HTMLElement>('article[data-task-id="10"]')!;
