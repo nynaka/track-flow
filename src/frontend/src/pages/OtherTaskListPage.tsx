@@ -28,6 +28,9 @@ import {
   getTaskStatusColumnAccentClass,
   getTaskStatusLabel,
   groupTasksByStatus,
+  hasMultipleKanbanChildren,
+  isWideKanbanColumn,
+  shouldSpanTwoKanbanColumns,
   type KanbanTaskTreeNode,
 } from "../utils/taskStatus";
 import { reorderList } from "../utils/wbs";
@@ -411,12 +414,15 @@ export function OtherTaskListPage() {
   const renderKanbanTaskNode = (
     node: KanbanTaskTreeNode<TaskSummary>,
     depth: number,
+    isWideColumn: boolean,
   ) => {
     const t = node.task;
     const isDragging = draggingTaskId === t.id;
     const isCardDropTarget = dragOverTaskId === t.id && draggingTaskId !== t.id;
     const isCollapsed = collapsedParentIds.has(t.id);
     const hasNestedChildren = node.children.length > 0;
+    const spanTwoColumns = shouldSpanTwoKanbanColumns(node, isWideColumn);
+    const useTwoColChildren = isWideColumn && hasMultipleKanbanChildren(node);
 
     return (
       <article
@@ -430,6 +436,8 @@ export function OtherTaskListPage() {
         onDrop={(e) => void handleBoardCardDrop(e, t)}
         onDragEnd={(e) => handleDragEnd(e)}
         className={`group rounded-lg border ${depth > 0 ? "p-2.5 shadow-2xs" : "p-3 shadow-xs"} transition-all hover:shadow-sm cursor-grab active:cursor-grabbing ${getPriorityCardClass(t.priority)} ${
+          spanTwoColumns ? "md:col-span-2" : ""
+        } ${
           isDragging ? "opacity-50 ring-2 ring-blue-400" : ""
         } ${isCardDropTarget ? "ring-2 ring-blue-500 border-t-4 border-t-blue-500" : ""}`}
       >
@@ -544,8 +552,17 @@ export function OtherTaskListPage() {
               <span>子タスク ({node.descendantCount})</span>
             </button>
             {!isCollapsed && (
-              <div className="space-y-2 border-l-2 border-blue-200 pl-2">
-                {node.children.map((childNode) => renderKanbanTaskNode(childNode, depth + 1))}
+              <div
+                data-children-layout={useTwoColChildren ? "two-column" : "single-column"}
+                className={
+                  useTwoColChildren
+                    ? "grid grid-cols-1 gap-2 border-l-2 border-blue-200 pl-2 md:grid-cols-2 items-start"
+                    : "space-y-2 border-l-2 border-blue-200 pl-2"
+                }
+              >
+                {node.children.map((childNode) =>
+                  renderKanbanTaskNode(childNode, depth + 1, isWideColumn),
+                )}
               </div>
             )}
           </div>
@@ -705,20 +722,24 @@ export function OtherTaskListPage() {
       ) : activeContainer === "active" ? (
         <div className="space-y-4">
         <div
-          className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5"
+          className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6"
           aria-label="ステータス別カンバンボード"
         >
           {KANBAN_ALL_STATUSES.map((colStatus) => {
             const colTasks = grouped[colStatus];
             const isDropTarget = dragOverStatus === colStatus;
+            const isWideColumn = isWideKanbanColumn(colStatus);
             return (
               <section
                 key={colStatus}
+                data-column-span={isWideColumn ? "2" : "1"}
                 aria-label={`${getTaskStatusLabel(colStatus)} カラム`}
                 onDragOver={(e) => handleColumnDragOver(e, colStatus)}
                 onDragLeave={(e) => handleColumnDragLeave(e, colStatus)}
                 onDrop={(e) => handleColumnDrop(e, colStatus)}
                 className={`flex min-h-[340px] flex-col rounded-xl border border-t-4 border-slate-200 bg-slate-100/70 transition-colors ${getTaskStatusColumnAccentClass(colStatus)} ${
+                  isWideColumn ? "md:col-span-2" : ""
+                } ${
                   isDropTarget ? "ring-2 ring-blue-400 bg-blue-50/50" : ""
                 }`}
               >
@@ -742,13 +763,24 @@ export function OtherTaskListPage() {
                 </header>
 
                 {/* Cards Container */}
-                <div className="flex-1 space-y-2.5 p-2.5">
+                <div className="flex-1 p-2.5">
                   {colTasks.length === 0 ? (
                     <div className="flex h-24 items-center justify-center rounded-lg border border-dashed border-slate-300 bg-white/40 px-3 text-center text-xs text-slate-400">
                       ここにドロップまたは「+」で追加
                     </div>
                   ) : (
-                    buildKanbanTaskTree(colTasks).map((node) => renderKanbanTaskNode(node, 0))
+                    <div
+                      data-column-cards={colStatus}
+                      className={
+                        isWideColumn
+                          ? "grid grid-cols-1 gap-2.5 md:grid-cols-2 items-start"
+                          : "space-y-2.5"
+                      }
+                    >
+                      {buildKanbanTaskTree(colTasks).map((node) =>
+                        renderKanbanTaskNode(node, 0, isWideColumn),
+                      )}
+                    </div>
                   )}
                 </div>
               </section>

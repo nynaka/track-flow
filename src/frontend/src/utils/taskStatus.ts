@@ -176,3 +176,32 @@ export function buildKanbanTaskTree<T extends { id: number; parent_id: number | 
 
   return roots;
 }
+
+/**
+ * Returns true when the Kanban column should span 2 columns in wide layouts.
+ */
+export function isWideKanbanColumn(status: TaskStatus): boolean {
+  return status === "in_progress";
+}
+
+/**
+ * Returns true when a Kanban task node directly owns 2 or more nested child tasks.
+ */
+export function hasMultipleKanbanChildren<T extends { id: number; parent_id: number | null }>(
+  node: KanbanTaskTreeNode<T>,
+): boolean {
+  return node.children.length >= 2;
+}
+
+/**
+ * Returns true when a Kanban task card should span 2 columns inside a wide column
+ * (because it or a nested descendant has 2 or more direct children).
+ */
+export function shouldSpanTwoKanbanColumns<T extends { id: number; parent_id: number | null }>(
+  node: KanbanTaskTreeNode<T>,
+  isWideColumn: boolean,
+): boolean {
+  if (!isWideColumn) return false;
+  if (hasMultipleKanbanChildren(node)) return true;
+  return node.children.some((child) => shouldSpanTwoKanbanColumns(child, true));
+}

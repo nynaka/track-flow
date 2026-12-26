@@ -5,7 +5,12 @@ import { MemoryRouter } from "../../src/frontend/node_modules/react-router-dom";
 import { api } from "../../src/frontend/src/api/client";
 import { OtherTaskListPage } from "../../src/frontend/src/pages/OtherTaskListPage";
 import type { TaskSummary } from "../../src/frontend/src/types/api";
-import { buildKanbanTaskTree } from "../../src/frontend/src/utils/taskStatus";
+import {
+  buildKanbanTaskTree,
+  hasMultipleKanbanChildren,
+  isWideKanbanColumn,
+  shouldSpanTwoKanbanColumns,
+} from "../../src/frontend/src/utils/taskStatus";
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT =
   true;
@@ -232,5 +237,122 @@ describe("OtherTaskListPage nested parent-child-grandchild Kanban display", () =
 
     expect(updateSpy).toHaveBeenCalledTimes(1);
     expect(updateSpy).toHaveBeenCalledWith(2, { status: "completed" });
+  });
+
+  it("renders in_progress column as 2-column wide and lays out multi-child tasks in 2 columns", async () => {
+    const inProgressMultiParent = makeTask(10, { title: "進行中・複数子の親", status: "in_progress" });
+    const inProgressChild1 = makeTask(11, {
+      parent_id: 10,
+      parent_title: "進行中・複数子の親",
+      parent_status: "in_progress",
+      title: "進行中・子1",
+      status: "in_progress",
+    });
+    const inProgressChild2 = makeTask(12, {
+      parent_id: 10,
+      parent_title: "進行中・複数子の親",
+      parent_status: "in_progress",
+      title: "進行中・子2",
+      status: "in_progress",
+    });
+    const inProgressSingleParent = makeTask(20, { title: "進行中・単独子の親", status: "in_progress" });
+    const inProgressSingleChild = makeTask(21, {
+      parent_id: 20,
+      parent_title: "進行中・単独子の親",
+      parent_status: "in_progress",
+      title: "進行中・単独子",
+      status: "in_progress",
+    });
+    const newMultiParent = makeTask(30, { title: "新規・複数子の親", status: "new" });
+    const newChild1 = makeTask(31, {
+      parent_id: 30,
+      parent_title: "新規・複数子の親",
+      parent_status: "new",
+      title: "新規・子1",
+      status: "new",
+    });
+    const newChild2 = makeTask(32, {
+      parent_id: 30,
+      parent_title: "新規・複数子の親",
+      parent_status: "new",
+      title: "新規・子2",
+      status: "new",
+    });
+
+    vi.spyOn(api, "listTasks").mockResolvedValue([
+      inProgressMultiParent,
+      inProgressChild1,
+      inProgressChild2,
+      inProgressSingleParent,
+      inProgressSingleChild,
+      newMultiParent,
+      newChild1,
+      newChild2,
+    ]);
+
+    await act(async () => {
+      root.render(
+        <MemoryRouter>
+          <OtherTaskListPage />
+        </MemoryRouter>,
+      );
+      await Promise.resolve();
+    });
+
+    const board = container.querySelector<HTMLElement>('[aria-label="ステータス別カンバンボード"]')!;
+    expect(board.className).toContain("xl:grid-cols-6");
+
+    const inProgressCol = container.querySelector<HTMLElement>('section[aria-label="進行中 カラム"]')!;
+    const newCol = container.querySelector<HTMLElement>('section[aria-label="新規 カラム"]')!;
+    expect(inProgressCol.dataset.columnSpan).toBe("2");
+    expect(inProgressCol.className).toContain("md:col-span-2");
+    expect(newCol.dataset.columnSpan).toBe("1");
+    expect(newCol.className).not.toContain("col-span-2");
+
+    // In-progress column root cards list uses 2-column grid
+    const inProgressCardsGrid = inProgressCol.querySelector<HTMLElement>('[data-column-cards="in_progress"]')!;
+    expect(inProgressCardsGrid.className).toContain("md:grid-cols-2");
+
+    // Multi-child parent in in_progress spans 2 columns and lays out children in 2 columns
+    const multiParentCard = inProgressCol.querySelector<HTMLElement>('article[data-task-id="10"]')!;
+    expect(multiParentCard.className).toContain("md:col-span-2");
+    const multiChildrenList = multiParentCard.querySelector<HTMLElement>('[data-children-layout]')!;
+    expect(multiChildrenList.dataset.childrenLayout).toBe("two-column");
+    expect(multiChildrenList.className).toContain("md:grid-cols-2");
+
+    // Single-child parent in in_progress stays 1 column wide with single-column child list
+    const singleParentCard = inProgressCol.querySelector<HTMLElement>('article[data-task-id="20"]')!;
+    expect(singleParentCard.className).not.toContain("col-span-2");
+    const singleChildrenList = singleParentCard.querySelector<HTMLElement>('[data-children-layout]')!;
+    expect(singleChildrenList.dataset.childrenLayout).toBe("single-column");
+
+    // Multi-child parent in non-wide column (new) remains single-column
+    const newMultiParentCard = newCol.querySelector<HTMLElement>('article[data-task-id="30"]')!;
+    expect(newMultiParentCard.className).not.toContain("col-span-2");
+    const newChildrenList = newMultiParentCard.querySelector<HTMLElement>('[data-children-layout]')!;
+    expect(newChildrenList.dataset.childrenLayout).toBe("single-column");
+  });
+});
+
+describe("Kanban wide-column layout helpers", () => {
+  it("identifies only in_progress as wide column and detects multi-child subtrees", () => {
+    expect(isWideKanbanColumn("in_progress")).toBe(true);
+    expect(isWideKanbanColumn("new")).toBe(false);
+    expect(isWideKanbanColumn("on_hold")).toBe(false);
+    expect(isWideKanbanColumn("deferred")).toBe(false);
+    expect(isWideKanbanColumn("completed")).toBe(false);
+
+    const parent = makeTask(1, { status: "in_progress" });
+    const child1 = makeTask(2, { parent_id: 1, status: "in_progress" });
+    const grand1 = makeTask(3, { parent_id: 2, status: "in_progress" });
+    const grand2 = makeTask(4, { parent_id: 2, status: "in_progress" });
+    const [rootNode] = buildKanbanTaskTree([parent, child1, grand1, grand2]);
+
+    // parent has 1 direct child, but child1 has 2 direct children -> parent also spans 2 columns in wide column
+    expect(hasMultipleKanbanChildren(rootNode)).toBe(false);
+    expect(hasMultipleKanbanChildren(rootNode.children[0])).toBe(true);
+    expect(shouldSpanTwoKanbanColumns(rootNode, true)).toBe(true);
+    expect(shouldSpanTwoKanbanColumns(rootNode.children[0], true)).toBe(true);
+    expect(shouldSpanTwoKanbanColumns(rootNode, false)).toBe(false);
   });
 });
